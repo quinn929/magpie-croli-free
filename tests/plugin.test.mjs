@@ -309,6 +309,57 @@ test("usage reports a signed-out Croli account instead of a raw HTTP 401", async
   assert.equal(calls, before, "a signed-out account is not re-queried every time");
 });
 
+test("a signed-out web sign-in asks for authorization again", async () => {
+  const dirs = tempDirs();
+  const sub = "user_oauth_signed_out";
+  const token = accountToken(sub);
+  const fetchImpl = async (url) => {
+    const body = String(url);
+    if (body.includes("/oauth/token")) {
+      return {
+        ok: false,
+        status: 401,
+        async json() {
+          return { error: "invalid_grant" };
+        },
+      };
+    }
+    assert.match(body, /\/credits\/v1\/account\/balance$/);
+    return {
+      ok: false,
+      status: 401,
+      async json() {
+        return {};
+      },
+    };
+  };
+  const plugin = await CroliLocalPlugin({}, {
+    env: {},
+    magpieConfigDir: dirs.magpie,
+    croliDataDir: dirs.croli,
+    fetchImpl,
+  });
+  const auth = {
+    access: "",
+    refresh: "refresh-oauth-signed-out",
+    uid: sub,
+    metadata: {
+      croliUserId: sub,
+      croliAccessToken: token,
+      croliExpiresAt: new Date(Date.now() + 3600_000).toISOString(),
+      authSource: "oauth",
+    },
+  };
+
+  const usage = await plugin.auth.usage(async () => auth);
+
+  assert.equal(usage.plan, "Croli");
+  assert.deepEqual(usage.windows, []);
+  assert.match(usage.error, /网页授权已失效/);
+  assert.match(usage.error, /登录 Croli 账号（网页授权）/);
+  assert.doesNotMatch(usage.error, /HTTP 401/);
+});
+
 test("an account-bound auth never borrows another account's discovered route", async () => {
   const dirs = tempDirs([
     { id: "current-account", name: "CroliLocal", chat: BASE, key: KEY },
