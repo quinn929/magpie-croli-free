@@ -1,10 +1,12 @@
 import {
+  accountAuthSuccess,
   authSuccess,
   connectionFromAuth,
   parseConnection,
 } from "./src/connection.mjs";
 import {
   accountFromAuth,
+  croliAccountLabel,
   fetchCredits,
   refreshCroliAccount,
   resolveCroliAccount,
@@ -14,6 +16,7 @@ import {
   readProcessCandidates,
   resolveConnection,
 } from "./src/discovery.mjs";
+import { startCroliOAuth } from "./src/oauth.mjs";
 
 const PROVIDER = "croli-free";
 const PROVIDER_NAME = "Croli 免费路由 Croli Free";
@@ -103,6 +106,11 @@ function creditWindows(credits) {
 
 function shouldShowModel(id, option) {
   return option("show_unstable_models", false) || id !== "gpt-5.6-luna";
+}
+
+function oauthErrorText(error) {
+  const message = String(error?.message ?? error ?? "").trim();
+  return (message || "Croli 网页授权失败").slice(0, 500);
 }
 
 function liveModels(rows, option) {
@@ -243,23 +251,21 @@ export const CroliLocalPlugin = async (ctx = {}, options = {}) => {
     return resolveCroliAccount(accountOptions());
   };
 
-  const autoImport = async () => {
-    let connection = null;
+  const currentLiveConnection = async (extraConnections = []) => {
     for (const candidate of currentProcessCandidates()) {
       const live = await probeConnection(candidate, {
         fetchImpl,
         timeoutMs: 6000,
       });
-      if (live) {
-        connection = live;
-        break;
-      }
+      if (live) return live;
     }
-    if (!connection) {
-      connection = await resolveConnection(
-        discoveryOptions(null, pendingManualConnection ? [pendingManualConnection] : []),
-      );
-    }
+    return resolveConnection(discoveryOptions(null, extraConnections));
+  };
+
+  const autoImport = async () => {
+    const connection = await currentLiveConnection(
+      pendingManualConnection ? [pendingManualConnection] : [],
+    );
     if (!connection) {
       return {
         type: "failed",
@@ -270,6 +276,22 @@ export const CroliLocalPlugin = async (ctx = {}, options = {}) => {
     const account = await accountForConnection(connection);
     rememberConnection(connection, account?.uid ?? "");
     return authSuccess(connection, {}, account ?? {});
+  };
+
+  /**
+   * 网页授权拿到的账号 JWT 与“本机路由 Key”是两套凭据。只有当 Croli
+   * 桌面端当前登录的 uid 与刚授权的账号一致时，才把这个本机路由绑给
+   * 该账号；否则宁可不给路由，也不能把旧账号的聊天发到新账号上。
+   */
+  const connectionForOAuthAccount = async (account) => {
+    let desktop = null;
+    try {
+      desktop = await resolveCroliAccount(accountOptions());
+    } catch {
+      desktop = null;
+    }
+    if (!desktop || desktop.uid !== account.uid) return null;
+    return currentLiveConnection();
   };
 
   return {
@@ -307,6 +329,58 @@ export const CroliLocalPlugin = async (ctx = {}, options = {}) => {
               method: "auto",
               opened: true,
               callback: autoImport,
+            };
+          },
+        },
+        {
+          type: "oauth",
+          label: "登录 Croli 账号（网页授权）",
+          async authorize() {
+            const flow = await startCroliOAuth({ fetchImpl });
+            return {
+              url: flow.url,
+              instructions:
+                "浏览器会打开 Croli 登录页。登录要添加的账号并点 Allow，完成后会自动回到 Magpie。网页授权用于查这个账号的积分；聊天仍使用 Croli 桌面端当前登录账号的本机路由。",
+              method: "auto",
+              opened: true,
+              async callback(_code, context = {}) {
+                try {
+                  const result = await flow.complete({
+                    signal: context?.signal,
+                  });
+                  const label =
+                    result.email ||
+                    result.name ||
+                    croliAccountLabel(result.uid);
+                  const account = {
+                    uid: result.uid,
+                    accountId: label,
+                    accessToken: result.accessToken,
+                    refreshToken: result.refreshToken,
+                    expiresAt: result.expiresAt,
+                    metadata: {
+                      croliUserId: result.uid,
+                      croliAccessToken: result.accessToken,
+                      ...(result.expiresAt
+                        ? {
+                            croliExpiresAt: new Date(
+                              result.expiresAt,
+                            ).toISOString(),
+                          }
+                        : {}),
+                      ...(result.email ? { email: result.email } : {}),
+                      ...(result.name ? { accountName: result.name } : {}),
+                      accountLabel: label,
+                      authSource: "oauth",
+                    },
+                  };
+                  const connection = await connectionForOAuthAccount(account);
+                  if (connection) rememberConnection(connection, account.uid);
+                  return accountAuthSuccess(account, { connection });
+                } catch (error) {
+                  return { type: "failed", error: oauthErrorText(error) };
+                }
+              },
             };
           },
         },
@@ -447,8 +521,11 @@ export const CroliLocalPlugin = async (ctx = {}, options = {}) => {
         }
 
         const signedOut = (cause) => {
+          const webSignIn = account.metadata?.authSource === "oauth";
           const error = new Error(
-            "该账号已退出 Croli 登录，积分暂时查不到；聊天仍可使用。在 Croli 切回该账号后会自动恢复。",
+            webSignIn
+              ? "该账号的网页授权已失效，积分暂时查不到；聊天仍可使用。请重新用“登录 Croli 账号（网页授权）”授权。"
+              : "该账号已退出 Croli 登录，积分暂时查不到；聊天仍可使用。在 Croli 切回该账号后会自动恢复。",
           );
           error.signedOut = true;
           error.cause = cause;
