@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.1 - 2026-12-01
+
+- Treat a signed-out Croli account as a logged-out state instead of showing `积分查询失败：Croli 积分接口 HTTP 401`. Chat keeps working, and the balance recovers within a minute after switching back to that account in Croli.
+- Cache the signed-out state for a minute so usage polling does not keep hitting Clerk with a revoked refresh token.
+- Add the account-card screenshot and a FAQ entry about the 401.
+
 ## 0.1.0 - 2026-12-01
 
 - Initial independent release of `magpie-croli-free`.
