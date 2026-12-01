@@ -1,0 +1,9 @@
+{
+  "package": "magpie-croli-free",
+  "name": "Croli 免费路由 Croli Free",
+  "providers": ["croli-free"],
+  "summary": {
+    "en": "Auto-discover Croli free local routes, with multi-account support and credit balance.",
+    "zh": "自动发现 Croli 免费本机路由，支持多账号与积分余额。"
+  }
+}
