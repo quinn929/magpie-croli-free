@@ -446,21 +446,55 @@ export const CroliLocalPlugin = async (ctx = {}, options = {}) => {
           return cached.value;
         }
 
+        const signedOut = (cause) => {
+          const error = new Error(
+            "该账号已退出 Croli 登录，积分暂时查不到；聊天仍可使用。在 Croli 切回该账号后会自动恢复。",
+          );
+          error.signedOut = true;
+          error.cause = cause;
+          return error;
+        };
+
         const readCredits = async () => {
+          let error;
           try {
             return await fetchCredits(account.accessToken, { fetchImpl });
-          } catch (error) {
-            if (error?.status !== 401 || !account.refreshToken) throw error;
-            const refreshed = await refreshCroliAccount(auth, accountOptions());
-            if (!refreshed?.accessToken) throw error;
-            account = refreshed;
-            if (auth && typeof auth === "object") {
-              auth.metadata = {
-                ...(auth.metadata ?? {}),
-                ...(refreshed.metadata ?? {}),
-              };
+          } catch (caught) {
+            error = caught;
+          }
+          const status = Number(error?.status);
+          if (status !== 401 && status !== 403) throw error;
+          // 账号退出登录后 Croli 会吊销 refresh token，续期只会再拿到一次 401。
+          if (!account.refreshToken) throw signedOut(error);
+          let refreshed;
+          try {
+            refreshed = await refreshCroliAccount(auth, accountOptions());
+          } catch (refreshError) {
+            const refreshStatus = Number(refreshError?.status);
+            if (
+              refreshStatus === 400 ||
+              refreshStatus === 401 ||
+              refreshStatus === 403
+            ) {
+              throw signedOut(refreshError);
             }
-            return fetchCredits(account.accessToken, { fetchImpl });
+            throw error;
+          }
+          if (!refreshed?.accessToken) throw signedOut(error);
+          account = refreshed;
+          if (auth && typeof auth === "object") {
+            auth.metadata = {
+              ...(auth.metadata ?? {}),
+              ...(refreshed.metadata ?? {}),
+            };
+          }
+          try {
+            return await fetchCredits(account.accessToken, { fetchImpl });
+          } catch (again) {
+            if (again?.status === 401 || again?.status === 403) {
+              throw signedOut(again);
+            }
+            throw again;
           }
         };
 
@@ -474,6 +508,16 @@ export const CroliLocalPlugin = async (ctx = {}, options = {}) => {
           creditCache.set(key, { until: Date.now() + 30000, value });
           return value;
         } catch (error) {
+          if (error?.signedOut) {
+            // 已退出的账号每分钟最多问一次，切回该账号后一分钟内自动恢复。
+            const value = {
+              plan: "Croli",
+              windows: [],
+              error: String(error.message),
+            };
+            creditCache.set(key, { until: Date.now() + 60_000, value });
+            return value;
+          }
           return {
             plan: "Croli",
             windows: [],
