@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.0 - 2026-12-01
+
+- Add “登录 Croli 账号（网页授权）”: sign in to any Croli account in the browser, then read that account's credits even after it has been signed out of the Croli desktop app.
+- Bind the local chat route to a web-signed-in account only when the Croli desktop app is currently on the same account; otherwise keep the credits and leave the route empty instead of borrowing another account's key.
+- Verify the new sign-in by reading the credit balance before saving it, and report cancel, state mismatch, timeout and token errors in Chinese.
+- Ask for a fresh web authorization when a web sign-in's token is revoked, instead of showing a raw HTTP 401.
+- Keep the desktop auto-discovery, manual import and per-account JWT identities unchanged.
+
 ## 0.1.1 - 2026-12-01
 
 - Treat a signed-out Croli account as a logged-out state instead of showing `积分查询失败：Croli 积分接口 HTTP 401`. Chat keeps working, and the balance recovers within a minute after switching back to that account in Croli.
