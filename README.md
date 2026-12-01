@@ -1,10 +1,10 @@
-# Croli 免费路由 Croli Free：自动发现本机 Croli 一键登录、多账号隔离、积分余额直显（macOS / Windows）
+# Croli 免费路由 Croli Free：自动发现、多账号独立聊天、积分余额直显（macOS / Windows）
 
-**解决的问题：Croli 0.0.19 插件自动发现失败、换号后账号被覆盖、账号退出后查不到积分余额。优势：不用手填地址和 Key，不串号，余额一眼看到，网页授权可单独补任意账号。**
+**解决的问题：Croli 插件自动发现失败、换号后账号被覆盖、退出账号后积分 401、网页授权账号只能看余额不能聊天。优势：不用手填地址和 Key；网页登录复刻 Croli 桌面端的 OAuth 参数与 UA，登录后自动复用/注册本机设备，macOS / Windows 多账号各自签名聊天、不串号；积分余额和今日免费额度一眼看到。**
 
-[Magpie](https://usemagpie.ai/) 供应商插件：自动发现 Croli 免费本机路由，也可以用网页授权单独登录任意 Croli 账号查积分，把 **GPT-6.1 Sol、Claude Opus 5.5、GPT-5.6 Sol、Claude Sonnet 5.5** 放到模型选择列表前面。
+[Magpie](https://usemagpie.ai/) 供应商插件：自动发现 Croli 免费本机路由，也可以用网页授权单独登录任意 Croli 账号。macOS 上会优先复用 Croli 桌面端已经注册在本机的设备钥匙；账号没有桌面设备钥匙时，会自动注册一把只属于该账号的插件设备钥匙，为每个账号建立独立签名聊天路由，把 **GPT-6.1 Sol、Claude Opus 5.5、GPT-5.6 Sol、Claude Sonnet 5.5、DeepSeek V4.1 Flash** 放到模型选择列表前面。
 
-独立维护版本，基于 [GYSoaring/magpie-croli-local](https://github.com/GYSoaring/magpie-croli-local) 的 MIT 代码继续开发。插件不把设备路由或 API Key 写进仓库。
+独立维护版本，基于 [GYSoaring/magpie-croli-local](https://github.com/GYSoaring/magpie-croli-local) 的 MIT 代码继续开发。插件不把设备路由、设备私钥或 API Key 写进仓库。
 
 ## 界面
 
@@ -12,34 +12,43 @@
 
 截图里的两个 Croli 账号各占一张卡片，余额和今日免费额度分开显示；换号后重新“自动发现本机 Croli”，旧卡片会保留而不是被覆盖（截图中账号名已打码）。
 
-## 默认模型顺序
+## 0.3.0 做了什么
 
-1. GPT-6.1 Sol
-2. Claude Opus 5.5
-3. GPT-5.6 Sol
-4. Claude Sonnet 5.5
-5. DeepSeek V4.1 Flash
+Croli 没有公开的“账号级云端聊天 API”。0.3.0 不是去调一个不存在的公开接口，而是复刻 Croli 桌面端从登录到设备注册的完整链路：
 
-`gpt-5.6-luna` 当前在上游可能返回 HTTP 500，默认隐藏，可在插件选项中开启。
+- OAuth 参数与 Croli 0.0.20 一致：公开客户端 `znV4SkcUsY1AektQ`、scope `profile email offline_access`、PKCE S256、loopback `127.0.0.1:<port>/callback`。
+- 登录页之后的 token 交换、userinfo、积分、relay search 和设备注册请求，使用与 Croli 桌面端一致的 Croli UA，而不是 `magpie-croli-free/<version>` 或 Node/undici 的默认 UA。
+- 登录后按桌面端协议调用 `POST /relay/api/device/challenge` 和 `POST /relay/api/device/register`，签名串为 `croli-device-register\n<challenge>\n<machineHash>`。
+- macOS 上优先从钥匙串读取 Croli 桌面端同一把设备私钥（service `croli`，account `secret:free-device-key`），不额外占设备位。
+- 如果这个账号没有桌面设备钥匙，或桌面设备已被 Croli 拒绝，插件会为这个 Croli `uid` 注册一把独立的 P-256 插件设备钥匙；每个账号各一把，避免多个账号被 `device_account_limit` 绑死。
+- 每个 Croli 账号用自己的网页登录 JWT，通过签名请求换取**这个账号自己的** `csk`，不与其他账号共用。
+- 聊天请求直连 `https://ds.croli.net/v1`，按 Croli 桌面客户端的签名串和请求头发出。
+
+因此，同一个账号在桌面端登录过时，效果接近“在同一台已注册设备上切换账号”；没有桌面钥匙的账号则表现为“同一台电脑上新增一台 Magpie 插件设备”。两种方式都使用该账号自己的 JWT 换自己的 `csk`，不会把 A 账号的请求偷偷发给 B 账号。旧的本机路由仍然优先使用；本机路由失效时，自动回退到该账号自己的云端签名路由。
 
 ## 功能
 
 - 自动寻找本机可用的 Croli 本地接口
 - 导入 Magpie 中已有的 Croli 本地供应商
 - 支持手动粘贴本地接口地址和 API Key
-- **网页授权登录任意 Croli 账号**：账号在 Croli 桌面端退出后，仍能单独查它的积分余额
+- **网页授权登录任意 Croli 账号**：macOS 优先复用桌面端设备钥匙；没有桌面钥匙时自动注册插件设备，账号在 Croli 桌面端退出后，仍能独立聊天和查积分
+- **真正的多账号聊天**：每个账号按自己的 JWT 换自己的 `csk`，互不串号
+- **Windows / Linux 也能云端聊天**：没有 macOS 钥匙串时自动走插件设备注册，不需要手填设备私钥
+- **本机路由失效自动回退**：`ECONNREFUSED`、旧端口、旧路由不会再让账号“没有模型”
 - 按 Croli 账号的 JWT `sub` 生成独立 Magpie 账号；桌面导入和网页授权用同一个身份，重复授权只更新原卡片
 - 在账号卡片显示 Croli 积分余额与今日免费额度
-- 聊天路由只绑定当前 Croli 桌面端登录的账号；其他账号不会被偷偷发到当前账号上
 - 动态读取 `/models`
-- API Key 只保存在 Magpie 账户中，不写入仓库
-- 只允许 `localhost`、`127.0.0.1` 和 `::1`，防止 Key 被发送到远程主机
+- 登录、账户、设备注册和聊天请求都使用 Croli 桌面端 UA；不转发 Node/undici 的 `Accept`、`Accept-Language`、`sec-fetch-*`、`x-stainless-*`
+- API Key、设备私钥只保存在内存或本机配置中，不写入仓库和日志
+- 本机发现和手动导入仍然只允许 `localhost`、`127.0.0.1` 和 `::1`
 
 ## 要求
 
 - Magpie 已启用社区插件
-- 聊天：Croli 桌面客户端已启动并登录，本地兼容接口正在运行
+- 本机路由：Croli 桌面客户端已启动并登录，本地兼容接口正在运行
+- macOS 云端聊天：Croli 桌面端登录过该账号时优先复用钥匙串里的 `croli` / `secret:free-device-key`；没有这把钥匙也能自动注册插件设备
 - 只查积分：不需要 Croli 桌面端登录该账号，网页授权即可
+- Windows：本机路由、网页授权查积分、云端多账号聊天都可用；云端首次使用会自动注册插件设备（见下文“Windows”）
 
 常见本地地址形态：
 
@@ -62,10 +71,10 @@ magpie plugin add github:quinn929/magpie-croli-free
 1. 启动 Croli。
 2. 在 Magpie 中添加 `Croli 免费路由 Croli Free`。
 3. 选择“自动发现本机 Croli”。
-4. 要给其他账号或已退出的账号补余额，选择“登录 Croli 账号（网页授权）”。
+4. 要给其他账号、已退出账号或需要独立聊天的账号，选择“登录 Croli 账号（网页授权）”。
 5. 如果自动发现不到，选择“手动导入本地地址和 Key”。
 
-每个 Croli 登录账号会用自己的 JWT `sub` 作为 Magpie 的稳定身份，账号名来自 Croli 的账户资料接口（通常是邮箱）。切换到另一个 Croli 账号后再次点“自动发现本机 Croli”，Magpie 会新增第二个账号，而不是替换第一个。旧账号仍保留；要实际调用旧账号，需要把 Croli 切回对应登录（本机路由由当前 Croli 进程提供）。
+每个 Croli 登录账号会用自己的 JWT `sub` 作为 Magpie 的稳定身份，账号名来自 Croli 的账户资料接口（通常是邮箱）。切换到另一个 Croli 账号后再次点“自动发现本机 Croli”，Magpie 会新增第二个账号，而不是替换第一个。旧账号仍保留；在 macOS / Windows 上，旧账号可以直接走它自己的云端签名路由，不需要把 Croli 桌面端切回去。
 
 手动导入支持以下格式：
 
@@ -84,14 +93,43 @@ http://127.0.0.1:50596/r/.../v1 | <API Key>
 
 ## 网页授权登录（多账号 / 已退出账号）
 
-“登录 Croli 账号（网页授权）”会打开 Croli 的官方登录页，登录后在授权页点 **Allow**，浏览器会回调本机临时端口，插件用授权码换取该账号自己的令牌并立即查一次积分。
+“登录 Croli 账号（网页授权）”会打开 Croli 的官方登录页，登录后在授权页点 **Allow**，浏览器会回调本机临时端口，插件用授权码换取该账号自己的令牌。
 
 - 每个账号按 Clerk 的 `sub` 区分，同一个账号重复授权只会更新原卡片，不会多出一张。
 - 余额、今日免费额度由该账号自己的令牌查询，和 Croli 桌面端当前登录的是谁无关。
-- 聊天仍然只用 Croli 桌面端当前登录账号的本机路由。刚授权的账号如果正是桌面端当前账号，插件会自动绑定路由；如果不是，这张卡片只显示余额，聊天不会借用别的账号。
+- OAuth 请求使用与 Croli 桌面端一致的 `client_id`、`scope`、PKCE S256 和 loopback callback；token、userinfo、积分和设备注册请求使用 Croli 桌面端 UA。
+- 登录后先尝试复用桌面端设备；如果该账号没有桌面设备或桌面设备被拒绝，自动注册一把只属于该账号的插件设备，再换该账号自己的 `csk`。
+- macOS 上，即使 Croli 桌面端当前登录的是另一个账号，也不会串号。
+- 本机路由可用时优先走本机路由；本机路由失效时自动回退到该账号自己的云端签名路由。
 - 令牌过期时 Magpie 会用 refresh token 自动续期；如果授权被撤销，卡片会提示重新做一次网页授权。
 
-这也是 0.1.x 里“账号退出后积分接口 HTTP 401”的根治方式：不用再让 Croli 桌面端停在那个账号上。
+登录页由系统默认浏览器打开，所以页面本身看到的是浏览器 UA；授权码换 token 之后的 Croli API 请求全部使用 Croli 桌面端 UA。这是不内置一整个 Electron 浏览器时能做到的等价程度。
+
+这也是“账号退出后积分接口 HTTP 401”的根治方式：不用再让 Croli 桌面端停在那个账号上。
+
+## 云端签名是怎么对齐 Croli 的
+
+0.3.0 按 Croli 桌面客户端的协议复刻了登录与设备请求：
+
+- 登录：`client_id=znV4SkcUsY1AektQ`、`scope=profile email offline_access`、PKCE S256、`redirect_uri=http://127.0.0.1:<port>/callback`，与 Croli 0.0.20 的实际参数一致。
+- UA：`Mozilla/5.0 (...) AppleWebKit/537.36 ... Croli/0.0.20 Chrome/152.0.7977.54 Electron/44.0.0 Safari/537.36`，并按 macOS / Windows / Linux 切换系统段；可用 `CROLI_USER_AGENT` 覆盖。
+- 设备注册：`POST /relay/api/device/challenge`、`POST /relay/api/device/register`，签名串 `croli-device-register\n<challenge>\n<machineHash>`。
+- 设备身份：P-256 EC 私钥；`deviceId = sha256(未压缩公钥点)`。
+- 请求签名：ECDSA P-256 / SHA-256 / DER / base64url。
+- 签名串：`METHOD\nPATH\nTIMESTAMP\nNONCE\nsha256(body)\nsha256(csk)`。
+- 签名头：`x-croli-device-id`、`x-croli-timestamp`、`x-croli-nonce`、`x-croli-signature`。
+- 聊天网关请求只保留：`authorization`、`content-type`、`accept-encoding: gzip, deflate, br` 和四个 `x-croli-*` 签名头，并显式设置 Croli 桌面端 UA；不转发 Node/undici 的 `Accept`、`Accept-Language`、`sec-fetch-*`、`x-stainless-*`。
+- 使用 Node 的 `https` 直连，而不是 `fetch` 的 undici 默认头；响应按 `gzip` / `deflate` / `br` 流式解压。
+
+这不是 Croli 官方承诺的公开 API，而是“以 Croli 已注册设备的名义发请求”。Croli 升级协议时可能失效；届时插件会把上游的 `x-croli-device-auth` 原因码和可读错误显示出来，而不是静默失败。
+
+TLS 指纹目前不是 Croli 的拦截项，已在本机用真实账号实测通过。如果未来 Croli 开始校验 TLS ClientHello，需要再加本机 TLS 转发；0.3.0 没有把 Python 或外部代理作为运行依赖。
+
+## Windows
+
+Windows 上本机路由、自动发现、网页授权查积分、云端多账号聊天都可以用。云端聊天首次会为每个 Croli 账号自动注册一把插件设备钥匙，默认保存在 `%APPDATA%\magpie\croli-free-device.json`，不需要手填 `CROLI_DEVICE_KEY`。
+
+如果你确实要从另一台机器复用 Croli 桌面端同一把设备钥匙，仍可用 `CROLI_DEVICE_KEY`（PKCS#8，base64 或 PEM）或 `CROLI_DEVICE_KEY_FILE` 覆盖。设备私钥等同于 Croli 设备凭据，不要提交到仓库、不要发到聊天里。
 
 ## 自动发现来源
 
@@ -104,19 +142,21 @@ http://127.0.0.1:50596/r/.../v1 | <API Key>
 5. Croli 数据目录中的近期日志
 6. Bun 环境下的 Croli SQLite 配置
 
-每个候选都会先请求 `/models` 验证。验证失败的项目会被忽略。
+每个本机候选都会先请求 `/models` 验证。验证失败的项目会被忽略；如果该账号有网页登录令牌，会继续尝试云端签名路由：先复用桌面设备，失败后自动注册插件设备。
 
 ## 模型
 
-供应商会优先显示 Croli `/models` 返回的模型。`gpt-5.6-luna` 在当前上游可能返回 HTTP 500，因此默认隐藏；可在插件选项中打开“显示不稳定模型”。
+供应商会优先显示 Croli `/models` 返回的模型，并隐藏不支持 OpenAI 兼容聊天接口的条目（例如图像模型 `bytedance-seed/seedream-5-5`）。`gpt-5.6-luna` 在当前上游可能返回 HTTP 500，因此默认隐藏；可在插件选项中打开“显示不稳定模型”。
 
 ## 安全
 
-- 仓库不含任何设备路由或 API Key。
-- 自动发现只接受回环地址。
-- 为了区分账号和查询积分，插件会读取本机 `auth.json` 中的 Croli 账户 JWT，并保存在 Magpie 的账户存储中；该 JWT 只发送给 Croli 官方账户接口（`clerk.croli.net`、`ds.croli.net`），不会进入聊天请求或第三方服务。
+- 仓库不含任何设备路由、设备私钥或 API Key。
+- 自动发现和手动导入只接受回环地址。
+- 为了区分账号和查询积分，插件会读取本机 `auth.json` 中的 Croli 账户 JWT，并保存在 Magpie 的账户存储中；该 JWT 只发送给 Croli 官方账户接口（`clerk.croli.net`、`ds.croli.net`）。
 - 网页授权拿到的 access / refresh token 也只保存在 Magpie 的账户存储中，只发给 `clerk.croli.net` 和 `ds.croli.net`，不会写进仓库或日志。
-- 如果本地接口验证失败，插件不会退回远程地址。
+- macOS 桌面设备私钥只从钥匙串读入内存，用于给 `api.croli.net` 和 `ds.croli.net` 的请求签名；不会写进 Magpie 账户存储、不会进入聊天请求、不会打印到日志。
+- 没有桌面设备钥匙时，插件会为每个 Croli `uid` 生成一把独立的 P-256 设备私钥，保存在本机 `croli-free-device.json`（POSIX 权限 `0600`；Windows 位于当前用户配置目录）。该文件不含 JWT 或 `csk`。
+- 云端路由只允许 `https://*.croli.net`，避免把 `csk` 发到其他主机。
 
 详见 [SECURITY.md](./SECURITY.md)。
 
@@ -126,19 +166,25 @@ http://127.0.0.1:50596/r/.../v1 | <API Key>
 
 积分余额是用该账号自己的 Croli 登录令牌（JWT）向官方接口查询的。账号在 Croli 里退出登录、或切到另一个账号后，Croli 会吊销这个令牌，连续期也会被拒绝，所以查询只能拿到 HTTP 401。
 
-聊天不受影响：聊天走本机路由，用的 Key 来自当前正在运行的 Croli 进程。
-
 处理方式：对这个账号点一次“登录 Croli 账号（网页授权）”，拿到它自己的网页令牌后，余额就不再依赖 Croli 桌面端停在哪个账号。0.1.0 会把 401 原样显示成“积分查询失败：Croli 积分接口 HTTP 401”，0.1.1 起改为友好提示，0.2.0 起可以用网页授权恢复余额。
 
-### 网页授权后，为什么聊天还是用当前 Croli 账号？
+### 网页授权后，聊天到底用哪个账号？
 
-Croli 的聊天走本机路由，路由 Key 由正在运行的 Croli 桌面进程提供，只对应当前登录账号。网页授权能拿到账号级令牌查积分，但拿不到另一个账号的本机路由。
+0.3.0 起，用的是**你点网页授权时登录的那个账号**。插件用该账号自己的 JWT 换它自己的 `csk`；优先复用桌面端同一把设备钥匙，没有桌面钥匙时自动注册该账号自己的插件设备，不会借用当前 Croli 桌面端登录账号的 Key。
 
-所以插件只会在“刚授权的账号 = Croli 桌面端当前账号”时绑定聊天路由；账号对不上时保留余额、留空路由，避免把 A 账号的请求发到 B 账号。要聊天就先把 Croli 切到该账号，再点“自动发现本机 Croli”。
+只有在网页登录令牌失效、Croli 拒绝设备注册/签名，或上游网络不可达时才会报错。报错会说明是登录令牌、设备数量上限、设备签名还是网络问题。
+
+### 这是 Croli 官方 API 吗？
+
+不是。Croli 没有公开账号级云端聊天 API；0.3.0 复刻的是 Croli 桌面客户端已经使用的 OAuth 参数、设备注册与签名协议。它现在能工作，但 Croli 升级协议后可能需要跟着更新。
 
 ### 同一个账号重复授权会多出一张卡片吗？
 
 不会。Magpie 用 `accountId`（这里通常是邮箱）加 `uid`（Croli 的 Clerk `sub`）判断是不是同一个账号；两项都相同就替换原卡片。
+
+### 为什么云端聊天偶尔第一次很慢？
+
+上游免费池可能冷启动或排队。插件会把上游的 SSE `: PING` 心跳和错误原因透传；如果是账号/设备问题，会明确显示 `x-croli-device-auth` 原因码，而不是只显示 `ECONNREFUSED`。
 
 ## 开发
 

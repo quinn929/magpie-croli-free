@@ -16,12 +16,20 @@ import {
   readProcessCandidates,
   resolveConnection,
 } from "./src/discovery.mjs";
+import {
+  clearCloudConnection,
+  cloudFetch,
+  createCloudConnection,
+  CroliCloudError,
+} from "./src/cloud.mjs";
 import { startCroliOAuth } from "./src/oauth.mjs";
 
 const PROVIDER = "croli-free";
 const PROVIDER_NAME = "Croli 免费路由 Croli Free";
 const DEFAULT_BASE = "http://127.0.0.1:18616/v1";
 const SDK = "@ai-sdk/openai-compatible";
+const NO_LOCAL_ROUTE =
+  "这个 Croli 账号没有可用的网页登录令牌，无法建立聊天路由。请用“登录 Croli 账号（网页授权）”重新授权这个账号；积分仍可查询。";
 
 const STABLE_MODELS = [
   ["gpt-6.1-sol", "GPT-6.1 Sol", 200000, 64000],
@@ -33,11 +41,17 @@ const STABLE_MODELS = [
 
 const MODEL_ORDER = new Map(STABLE_MODELS.map(([id], index) => [id, index]));
 
-function modelInfo(id, name, context = 200000, output = 64000) {
+function modelInfo(
+  id,
+  name,
+  context = 200000,
+  output = 64000,
+  baseURL = DEFAULT_BASE,
+) {
   return {
     id,
     name,
-    api: { id, url: DEFAULT_BASE, npm: SDK },
+    api: { id, url: baseURL, npm: SDK },
     status: "active",
     limit: { context, output },
     modalities: { input: ["text", "image"], output: ["text"] },
@@ -53,11 +67,11 @@ function modelInfo(id, name, context = 200000, output = 64000) {
   };
 }
 
-function staticModels() {
+function staticModels(baseURL = DEFAULT_BASE) {
   return Object.fromEntries(
     STABLE_MODELS.map(([id, name, context, output]) => [
       id,
-      modelInfo(id, name, context, output),
+      modelInfo(id, name, context, output, baseURL),
     ]),
   );
 }
@@ -108,13 +122,18 @@ function shouldShowModel(id, option) {
   return option("show_unstable_models", false) || id !== "gpt-5.6-luna";
 }
 
+function supportsOpenAIChat(row) {
+  const endpoints = row?.supported_endpoint_types;
+  return !Array.isArray(endpoints) || endpoints.includes("openai");
+}
+
 function oauthErrorText(error) {
   const message = String(error?.message ?? error ?? "").trim();
   return (message || "Croli 网页授权失败").slice(0, 500);
 }
 
-function liveModels(rows, option) {
-  const fallback = staticModels();
+function liveModels(rows, option, baseURL = DEFAULT_BASE) {
+  const fallback = staticModels(baseURL);
   const out = {};
   const ranked = rows
     .map((row, index) => ({
@@ -122,7 +141,10 @@ function liveModels(rows, option) {
       index,
       id: typeof row === "string" ? row : row?.id,
     }))
-    .filter(({ id }) => id && shouldShowModel(id, option))
+    .filter(
+      ({ id, row }) =>
+        id && shouldShowModel(id, option) && supportsOpenAIChat(row),
+    )
     .sort((a, b) => {
       const rankA = MODEL_ORDER.get(a.id) ?? (a.id === "gpt-5.6-luna" ? 1000 : 500);
       const rankB = MODEL_ORDER.get(b.id) ?? (b.id === "gpt-5.6-luna" ? 1000 : 500);
@@ -138,7 +160,7 @@ function liveModels(rows, option) {
       ...(fallback[id] ?? modelInfo(id, modelName(id), context)),
       id,
       name: fallback[id]?.name ?? modelName(id),
-      api: { id, url: DEFAULT_BASE, npm: SDK },
+      api: { id, url: baseURL, npm: SDK },
       status: "active",
     };
   }
@@ -177,6 +199,37 @@ export const CroliLocalPlugin = async (ctx = {}, options = {}) => {
     env: options.env,
     croliDataDir: options.croliDataDir,
     magpieConfigDir: options.magpieConfigDir,
+  });
+
+  const cloudOptions = () => ({
+    request: options.cloudRequest,
+    apiRequest: options.apiRequest,
+    env: options.env,
+    platform: options.platform,
+    execFile: options.execFile ?? options.exec,
+    deviceKey: options.deviceKey,
+    magpieConfigDir: options.magpieConfigDir,
+  });
+
+  const cloudForAuth = async (auth, extra = {}) => {
+    const account = accountFromAuth(auth);
+    if (!account?.accessToken) {
+      throw new CroliCloudError(
+        "这个账号没有 Croli 网页登录令牌，无法使用云端聊天；请先做一次网页授权。",
+        { code: "CROLI_NO_TOKEN" },
+      );
+    }
+    return createCloudConnection(account, {
+      ...cloudOptions(),
+      ...extra,
+    });
+  };
+
+  const cloudFetchOptions = (auth) => ({
+    request: options.cloudRequest,
+    fallbackFetch: fetchImpl,
+    env: options.env,
+    onAuthFailure: () => clearCloudConnection(accountFromAuth(auth)),
   });
 
   const currentProcessCandidates = () =>
@@ -279,9 +332,13 @@ export const CroliLocalPlugin = async (ctx = {}, options = {}) => {
   };
 
   /**
-   * 网页授权拿到的账号 JWT 与“本机路由 Key”是两套凭据。只有当 Croli
-   * 桌面端当前登录的 uid 与刚授权的账号一致时，才把这个本机路由绑给
-   * 该账号；否则宁可不给路由，也不能把旧账号的聊天发到新账号上。
+   * 网页授权拿到的账号 JWT 与“本机路由 Key”是两套凭据。桌面端当前
+   * 登录的 uid 与刚授权的账号一致时，优先复用本机路由；否则像 Croli
+   * 桌面端登录一样，立刻为这个账号注册/验证插件设备路由。
+   *
+   * 注意：这里只做“建立并验证”，不把云端 csk 写进 auth.access。
+   * loader 看到没有本机 baseURL 时会走 cloudFetch，继续给每个请求签名；
+   * 如果把 csk 当成普通本地 Key 存下来，后续请求会绕过设备签名。
    */
   const connectionForOAuthAccount = async (account) => {
     let desktop = null;
@@ -290,8 +347,12 @@ export const CroliLocalPlugin = async (ctx = {}, options = {}) => {
     } catch {
       desktop = null;
     }
-    if (!desktop || desktop.uid !== account.uid) return null;
-    return currentLiveConnection();
+    if (desktop?.uid === account.uid) {
+      const local = await currentLiveConnection();
+      if (local) return local;
+    }
+    await cloudForAuth(account).catch(() => null);
+    return null;
   };
 
   return {
@@ -340,7 +401,7 @@ export const CroliLocalPlugin = async (ctx = {}, options = {}) => {
             return {
               url: flow.url,
               instructions:
-                "浏览器会打开 Croli 登录页。登录要添加的账号并点 Allow，完成后会自动回到 Magpie。网页授权用于查这个账号的积分；聊天仍使用 Croli 桌面端当前登录账号的本机路由。",
+                "浏览器会打开 Croli 登录页。登录要添加的账号并点 Allow，完成后会自动回到 Magpie。Magpie 会像 Croli 桌面端一样为这个账号注册/验证本机设备（优先复用桌面端设备，避免多占设备位），再建立独立签名聊天路由；不需要切换 Croli 当前登录账号。积分仍用这个账号自己的令牌查询。",
               method: "auto",
               opened: true,
               async callback(_code, context = {}) {
@@ -488,17 +549,65 @@ export const CroliLocalPlugin = async (ctx = {}, options = {}) => {
       async loader(getAuth) {
         const auth = await getAuth();
         const connection = await connectionForAuth(auth);
-        if (!connection) return {};
+        if (connection) {
+          return {
+            baseURL: connection.baseURL,
+            apiKey: connection.apiKey,
+            async fetch(input, init) {
+              try {
+                const response = await fetchImpl(input, init);
+                if (response.status === 401 || response.status === 403) {
+                  cachedConnection = null;
+                  cacheUntil = 0;
+                  try {
+                    const cloud = await cloudForAuth(auth);
+                    return await cloudFetch(
+                      input,
+                      init,
+                      cloud,
+                      cloudFetchOptions(auth),
+                    );
+                  } catch {
+                    return response;
+                  }
+                }
+                return response;
+              } catch (error) {
+                try {
+                  const cloud = await cloudForAuth(auth);
+                  return await cloudFetch(
+                    input,
+                    init,
+                    cloud,
+                    cloudFetchOptions(auth),
+                  );
+                } catch {
+                  throw error;
+                }
+              }
+            },
+          };
+        }
+
+        const account = accountFromAuth(auth);
+        if (!account?.accessToken) {
+          const error = new Error(NO_LOCAL_ROUTE);
+          error.code = "CROLI_NO_LOCAL_ROUTE";
+          throw error;
+        }
+
+        const cloud = await cloudForAuth(auth);
         return {
-          baseURL: connection.baseURL,
-          apiKey: connection.apiKey,
+          baseURL: cloud.baseURL,
+          apiKey: cloud.apiKey,
           async fetch(input, init) {
-            const response = await fetchImpl(input, init);
-            if (response.status === 401 || response.status === 403) {
-              cachedConnection = null;
-              cacheUntil = 0;
+            let current = cloud;
+            try {
+              current = await cloudForAuth(auth);
+            } catch {
+              // 连接缓存失效时继续用 loader 创建时的连接；真正失败会在请求里报出来。
             }
-            return response;
+            return cloudFetch(input, init, current, cloudFetchOptions(auth));
           },
         };
       },
@@ -610,16 +719,28 @@ export const CroliLocalPlugin = async (ctx = {}, options = {}) => {
         const fallback = staticModels();
         if (!auth) return fallback;
         const connection = await connectionForAuth(auth);
-        if (!connection) return fallback;
+        if (connection) {
+          try {
+            const live = await probeConnection(connection, {
+              fetchImpl,
+              timeoutMs: 6000,
+            });
+            if (live) {
+              return liveModels(live.models, option, connection.baseURL);
+            }
+          } catch {
+            // 本机路由可能已经随 Croli 换号失效；继续尝试账号自己的云端签名路由。
+          }
+        }
 
         try {
-          const live = await probeConnection(connection, {
-            fetchImpl,
-            timeoutMs: 6000,
-          });
-          return live ? liveModels(live.models, option) : fallback;
+          const cloud = await cloudForAuth(auth);
+          const cloudModels = cloud.models?.length
+            ? liveModels(cloud.models, option, cloud.baseURL)
+            : staticModels(cloud.baseURL);
+          return cloudModels;
         } catch {
-          return fallback;
+          return {};
         }
       },
     },

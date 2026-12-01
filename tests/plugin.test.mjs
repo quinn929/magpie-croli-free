@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -21,6 +22,48 @@ function accountToken(sub, exp = Math.floor(Date.now() / 1000) + 3600) {
   return makeJwt({ sub, exp, client_id: "client_synthetic" });
 }
 
+function makeDeviceKey() {
+  const { privateKey } = crypto.generateKeyPairSync("ec", {
+    namedCurve: "prime256v1",
+  });
+  const b64 = privateKey
+    .export({ format: "der", type: "pkcs8" })
+    .toString("base64");
+  const jwk = crypto.createPublicKey(privateKey).export({ format: "jwk" });
+  const point = Buffer.concat([
+    Buffer.from([4]),
+    Buffer.from(jwk.x, "base64url"),
+    Buffer.from(jwk.y, "base64url"),
+  ]);
+  return {
+    b64,
+    deviceId: crypto.createHash("sha256").update(point).digest("hex"),
+  };
+}
+
+function cloudRelayResponse() {
+  return new Response(
+    JSON.stringify({
+      resources: [
+        {
+          id: "deepseek-free-pool",
+          url: "https://ds.croli.net/v1",
+          models: ["gpt-6.1-sol", "DeepSeek-V4.1-Flash"],
+          sk: "csk_test_plugin_abcdefghijklmnopqrstuvwxyz",
+        },
+      ],
+    }),
+    { status: 200, headers: { "content-type": "application/json" } },
+  );
+}
+
+function cloudOKResponse() {
+  return new Response(JSON.stringify({ id: "chatcmpl-test" }), {
+    status: 200,
+    headers: { "content-type": "application/json" },
+  });
+}
+
 function fakeFetch() {
   return async (url, init) => {
     assert.match(String(url), /\/models$/);
@@ -37,6 +80,7 @@ function fakeFetch() {
             { id: "claude-sonnet-5-5" },
             { id: "gpt-5.6-sol" },
             { id: "claude-opus-5.5" },
+            { id: "bytedance-seed/seedream-5-5", supported_endpoint_types: [] },
           ],
         };
       },
@@ -104,11 +148,193 @@ test("models read the live catalog and hide Luna by default", async () => {
   assert.ok(models["DeepSeek-V4.1-Flash"]);
   assert.ok(models["gpt-6.1-sol"]);
   assert.equal(models["gpt-5.6-luna"], undefined);
+  assert.equal(models["bytedance-seed/seedream-5-5"], undefined);
   assert.deepEqual(Object.keys(models).slice(0, 3), [
     "gpt-6.1-sol",
     "claude-opus-5.5",
     "gpt-5.6-sol",
   ]);
+  assert.equal(models["gpt-6.1-sol"].api.url, BASE);
+});
+
+test("a web-only account chats through its own cloud signature route", async () => {
+  const dirs = tempDirs();
+  const device = makeDeviceKey();
+  let chatHeaders;
+  const plugin = await CroliLocalPlugin({}, {
+    env: {},
+    magpieConfigDir: dirs.magpie,
+    croliDataDir: dirs.croli,
+    processCandidates: [],
+    platform: "linux",
+    deviceKey: device.b64,
+    cloudRequest: async (url, init) => {
+      if (String(url).includes("/relay/api/relay/search")) {
+        return cloudRelayResponse();
+      }
+      if (String(url).endsWith("/v1/models")) {
+        return new Response(
+          JSON.stringify({ data: [{ id: "gpt-6.1-sol" }] }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      chatHeaders = new Headers(init.headers);
+      return cloudOKResponse();
+    },
+    fetchImpl: async () => {
+      throw new Error("a web-only account must not be probed");
+    },
+  });
+  const auth = {
+    access: "",
+    uid: "user_web_cloud",
+    metadata: {
+      croliUserId: "user_web_cloud",
+      croliAccessToken: "jwt-web-cloud",
+      authSource: "oauth",
+    },
+  };
+
+  const models = await plugin.provider.models(null, { auth });
+  assert.deepEqual(Object.keys(models).sort(), [
+    "DeepSeek-V4.1-Flash",
+    "gpt-6.1-sol",
+  ]);
+  assert.equal(
+    models["gpt-6.1-sol"].api.url,
+    "https://ds.croli.net/v1",
+  );
+
+  const loader = await plugin.auth.loader(async () => auth);
+  assert.equal(loader.baseURL, "https://ds.croli.net/v1");
+  assert.equal(
+    loader.apiKey,
+    "csk_test_plugin_abcdefghijklmnopqrstuvwxyz",
+  );
+
+  const response = await loader.fetch(
+    "https://ds.croli.net/v1/chat/completions",
+    {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "user-agent": "undici",
+        accept: "text/event-stream",
+      },
+      body: '{"model":"gpt-6.1-sol"}',
+    },
+  );
+  assert.equal(response.status, 200);
+  assert.equal(chatHeaders.get("authorization"), `Bearer ${loader.apiKey}`);
+  assert.match(
+    chatHeaders.get("user-agent"),
+    /^Mozilla\/5\.0 .*Croli\/0\.0\.20/,
+  );
+  assert.equal(chatHeaders.get("accept"), null);
+  assert.equal(chatHeaders.get("x-croli-device-id"), device.deviceId);
+  assert.ok(chatHeaders.get("x-croli-signature"));
+});
+
+test("a web-only account without a desktop key registers its own chat device", async () => {
+  const dirs = tempDirs();
+  const challenge = "ab".repeat(32);
+  let registration;
+  let chatHeaders;
+  let modelHeaders;
+  const plugin = await CroliLocalPlugin({}, {
+    env: {},
+    magpieConfigDir: dirs.magpie,
+    croliDataDir: dirs.croli,
+    processCandidates: [],
+    platform: "linux",
+    cloudRequest: async (url, init) => {
+      const address = String(url);
+      if (address.endsWith("/relay/api/relay/search")) {
+        return cloudRelayResponse();
+      }
+      if (address.endsWith("/v1/models")) {
+        modelHeaders = new Headers(init.headers);
+        return new Response(
+          JSON.stringify({ data: [{ id: "gpt-6.1-sol" }] }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      chatHeaders = new Headers(init.headers);
+      return cloudOKResponse();
+    },
+    apiRequest: async (url, init) => {
+      const address = String(url);
+      if (address.endsWith("/relay/api/device/challenge")) {
+        return new Response(
+          JSON.stringify({ challenge, expiresIn: 120 }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (address.endsWith("/relay/api/device/register")) {
+        registration = JSON.parse(String(init.body));
+        return new Response(
+          JSON.stringify({
+            success: true,
+            deviceId: registration.deviceId,
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      throw new Error(`unexpected device API request: ${url}`);
+    },
+    fetchImpl: async () => {
+      throw new Error("a web-only account must not be probed");
+    },
+  });
+  const auth = {
+    access: "",
+    uid: "user_web_plugin_device",
+    metadata: {
+      croliUserId: "user_web_plugin_device",
+      croliAccessToken: "jwt-web-plugin-device",
+      authSource: "oauth",
+    },
+  };
+
+  const models = await plugin.provider.models(null, { auth });
+  assert.deepEqual(Object.keys(models).sort(), [
+    "DeepSeek-V4.1-Flash",
+    "gpt-6.1-sol",
+  ]);
+  assert.equal(
+    models["gpt-6.1-sol"].api.url,
+    "https://ds.croli.net/v1",
+  );
+  assert.equal(registration.keyStorage, "keychain");
+  assert.match(registration.deviceName, /Magpie/);
+  assert.ok(registration.publicKey);
+  assert.ok(modelHeaders.get("x-croli-device-id"));
+  assert.ok(modelHeaders.get("x-croli-signature"));
+
+  const loader = await plugin.auth.loader(async () => auth);
+  assert.equal(loader.baseURL, "https://ds.croli.net/v1");
+  assert.equal(
+    loader.apiKey,
+    "csk_test_plugin_abcdefghijklmnopqrstuvwxyz",
+  );
+  const response = await loader.fetch(
+    "https://ds.croli.net/v1/chat/completions",
+    {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: '{"model":"gpt-6.1-sol"}',
+    },
+  );
+  assert.equal(response.status, 200);
+  assert.equal(
+    chatHeaders.get("x-croli-device-id"),
+    registration.deviceId,
+  );
+  assert.ok(chatHeaders.get("x-croli-signature"));
+  assert.equal(
+    fs.statSync(path.join(dirs.magpie, "croli-free-device.json")).mode & 0o777,
+    0o600,
+  );
 });
 
 test("automatic sign-in imports a verified provider from Magpie", async () => {
@@ -388,4 +614,52 @@ test("an account-bound auth never borrows another account's discovered route", a
     "http://127.0.0.1:19999/r/old-account/v1",
   );
   assert.equal(loader.apiKey, "old-route-key-123456");
+});
+
+test("a stale local route falls back to the same account's cloud route", async () => {
+  const dirs = tempDirs();
+  const device = makeDeviceKey();
+  let chatURL = "";
+  const plugin = await CroliLocalPlugin({}, {
+    env: {},
+    magpieConfigDir: dirs.magpie,
+    croliDataDir: dirs.croli,
+    processCandidates: [],
+    platform: "linux",
+    deviceKey: device.b64,
+    cloudRequest: async (url) => {
+      if (String(url).includes("/relay/api/relay/search")) {
+        return cloudRelayResponse();
+      }
+      chatURL = String(url);
+      return cloudOKResponse();
+    },
+    fetchImpl: async () => {
+      const error = new Error("connect ECONNREFUSED 127.0.0.1:18616");
+      error.code = "ECONNREFUSED";
+      throw error;
+    },
+  });
+  const auth = {
+    access: KEY,
+    uid: "user_cloud_fallback",
+    metadata: {
+      baseURL: BASE,
+      croliUserId: "user_cloud_fallback",
+      croliAccessToken: "jwt-cloud-fallback",
+      authSource: "oauth",
+    },
+  };
+
+  const loader = await plugin.auth.loader(async () => auth);
+  assert.equal(loader.baseURL, BASE);
+
+  const response = await loader.fetch(`${BASE}/chat/completions`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: '{"model":"gpt-6.1-sol"}',
+  });
+
+  assert.equal(response.status, 200);
+  assert.equal(chatURL, "https://ds.croli.net/v1/chat/completions");
 });

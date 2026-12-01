@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.3.0 - 2026-12-01
+
+- Match Croli 0.0.20's actual web sign-in parameters: public client `znV4SkcUsY1AektQ`, scope `profile email offline_access`, PKCE S256 and a loopback `/callback` redirect.
+- Use the Croli desktop User-Agent for token exchange, userinfo, credits, relay search and device registration instead of a `magpie-croli-free/<version>` or Node/undici UA; allow `CROLI_USER_AGENT` overrides and choose the correct macOS / Windows / Linux system segment.
+- On macOS, reuse the device key that the Croli desktop app already stored in Keychain (`croli` / `secret:free-device-key`) and sign cloud chat requests with the same device id. This is the same physical device Croli registered, not a newly invented device.
+- When the desktop key is missing or rejected, register a per-account P-256 plugin device with the real `POST /relay/api/device/challenge` + `POST /relay/api/device/register` flow, then use that account's own `csk`. This makes cloud chat work for accounts that never signed in on this machine and on Windows / Linux.
+- Give every Croli account its own cloud chat route: each account's web token is exchanged for that account's own `csk` through the signed relay search endpoint. Multiple accounts can now chat independently without switching the Croli desktop login.
+- Fall back from a dead or stale local route to the same account's cloud route, so `ECONNREFUSED` on `127.0.0.1:18616` no longer means the account has no models.
+- Match the Croli desktop request shape across login, account, device and chat calls: use the Croli UA, and send only `authorization`, `content-type`, `accept-encoding` plus the four `x-croli-*` signature headers on the chat gateway. Node/undici `Accept`, `Accept-Language`, `sec-fetch-*` and `x-stainless-*` headers are not forwarded.
+- Use ECDSA P-256 / SHA-256 / DER over `METHOD\nPATH\nTIMESTAMP\nNONCE\nsha256(body)\nsha256(csk)`, with the device id derived from the P-256 public key.
+- Keep web-only accounts visible with their own models after signed relay search and device registration succeed; surface device-limit, token and signature errors with actionable Chinese messages.
+- Add cloud unit tests for signing, header whitelisting, loopback-route rewriting, per-account relay keys, plugin-device registration and storage, 401 handling and croli.net host validation.
+
+## 0.2.1 - 2026-12-01
+
+- Stop assigning chat models to a Croli account that has web authorization but no live local route. This prevents requests from falling through to the unused `127.0.0.1:18616` default and returning `ECONNREFUSED`.
+- Return an actionable route-unavailable error if such an account is called explicitly, instead of silently sending a request to a dead local port.
+- Keep credit balances visible for web-only accounts without letting them take chat traffic from the currently signed-in Croli desktop account.
+- Hide Croli catalog entries that do not support the OpenAI-compatible chat endpoint, such as `bytedance-seed/seedream-5-5`, instead of offering them as chat models and receiving HTTP 400.
+
 ## 0.2.0 - 2026-12-01
 
 - Add “登录 Croli 账号（网页授权）”: sign in to any Croli account in the browser, then read that account's credits even after it has been signed out of the Croli desktop app.

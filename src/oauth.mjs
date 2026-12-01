@@ -10,11 +10,14 @@ import {
   jwtExpiresAt,
   jwtSub,
 } from "./account.mjs";
+import { croliUserAgent } from "./ua.mjs";
 
 const CALLBACK_HOST = "127.0.0.1";
 const CALLBACK_PATH = "/callback";
 const DEFAULT_TIMEOUT_MS = 10 * 60 * 1000;
-const OAUTH_SCOPE = "openid profile email offline_access";
+// Croli 桌面端 0.0.20 的授权 URL 使用 profile email offline_access；
+// 不额外加 openid，保持和桌面端同一组参数。
+const OAUTH_SCOPE = "profile email offline_access";
 
 function base64url(buffer) {
   return buffer
@@ -147,7 +150,7 @@ export async function startCroliOAuth(options = {}) {
   const clientId = text(options.clientId) || DEFAULT_CLERK_CLIENT_ID;
   const timeoutMs =
     Number(options.timeoutMs) > 0 ? Number(options.timeoutMs) : DEFAULT_TIMEOUT_MS;
-  const userAgent = options.userAgent ?? "magpie-croli-free/0.2.0";
+  const userAgent = options.userAgent ?? croliUserAgent(options.env);
   const verifier = base64url(crypto.randomBytes(48));
   const challenge = base64url(
     crypto.createHash("sha256").update(verifier).digest(),

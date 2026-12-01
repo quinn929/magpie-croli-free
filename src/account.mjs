@@ -2,6 +2,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
+import { croliUserAgent } from "./ua.mjs";
+
 export const CROLI_USERINFO_URL = "https://clerk.croli.net/oauth/userinfo";
 export const CROLI_TOKEN_URL = "https://clerk.croli.net/oauth/token";
 export const CROLI_AUTHORIZE_URL = "https://clerk.croli.net/oauth/authorize";
@@ -11,7 +13,6 @@ export const CROLI_CREDITS_BALANCE_URL =
 // Clerk 的公开 OAuth 客户端 id。优先使用 JWT 里的 client_id；这里只是旧 token
 // 没有该字段时的兜底，和 Croli 官方插件使用的公开客户端一致。
 export const DEFAULT_CLERK_CLIENT_ID = "znV4SkcUsY1AektQ";
-const USER_AGENT = "magpie-croli-free/0.2.0";
 const REFRESH_WINDOW_MS = 6 * 60 * 60 * 1000;
 
 function secret(value) {
@@ -163,7 +164,7 @@ export async function fetchCroliUserInfo(accessToken, options = {}) {
     headers: {
       authorization: `Bearer ${token}`,
       accept: "application/json",
-      "user-agent": USER_AGENT,
+      "user-agent": croliUserAgent(options.env),
     },
     signal: AbortSignal.timeout(options.timeoutMs ?? 5000),
   });
@@ -188,7 +189,7 @@ export async function fetchCredits(accessToken, options = {}) {
     headers: {
       authorization: `Bearer ${token}`,
       accept: "application/json",
-      "user-agent": USER_AGENT,
+      "user-agent": croliUserAgent(options.env),
     },
     signal: AbortSignal.timeout(options.timeoutMs ?? 10000),
   });
@@ -271,7 +272,7 @@ async function exchangeRefreshToken(refreshToken, accessToken, options = {}) {
     headers: {
       accept: "application/json",
       "content-type": "application/x-www-form-urlencoded",
-      "user-agent": USER_AGENT,
+      "user-agent": croliUserAgent(options.env),
     },
     body: new URLSearchParams({
       grant_type: "refresh_token",
