@@ -169,3 +169,43 @@ export function authSuccess(connection, existing = {}, account = {}) {
     },
   };
 }
+
+/**
+ * 只有 Croli 账号登录态、没有本机路由时的成功结果。
+ *
+ * 网页授权可以给任意一个 Croli 账号拿到积分令牌；但某个账号的聊天路由
+ * 只有在 Croli 桌面端正登录着它时才存在。此时 access 留空，loader 不会
+ * 凭空借用另一个账号的本地路由，usage 仍然照常显示余额。
+ */
+export function accountAuthSuccess(account, options = {}) {
+  const uid = identityText(account?.uid);
+  if (!uid) throw new Error("Croli 账户缺少 uid");
+
+  const existing = options.existing ?? {};
+  const connection = options.connection ?? null;
+  const accountId = identityText(account.accountId);
+  const refresh =
+    identityText(account.refreshToken) || identityText(existing.refresh);
+  const expiresAt = Number(account.expiresAt);
+  const metadata = {
+    ...(existing.metadata ?? {}),
+    ...(account.metadata ?? {}),
+  };
+  if (connection) {
+    metadata.baseURL = connection.baseURL;
+    metadata.source = connection.source;
+  }
+
+  return {
+    type: "success",
+    access: connection?.apiKey ?? "",
+    refresh,
+    expires:
+      Number.isFinite(expiresAt) && expiresAt > 0
+        ? expiresAt
+        : Date.now() + 365 * 24 * 60 * 60 * 1000,
+    ...(accountId ? { accountId } : {}),
+    uid,
+    metadata,
+  };
+}
