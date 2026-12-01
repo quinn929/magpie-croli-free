@@ -1,0 +1,55 @@
+{
+  "name": "magpie-croli-free",
+  "version": "0.1.0",
+  "description": "Croli 免费本机路由的 Magpie 插件：自动发现、多账号、积分余额。",
+  "type": "module",
+  "main": "./index.mjs",
+  "exports": "./index.mjs",
+  "files": [
+    "index.mjs",
+    "src",
+    "croli-icon.svg",
+    "README.md",
+    "CHANGELOG.md",
+    "SECURITY.md",
+    "NOTICE.md",
+    "LICENSE",
+    "registry-entry.json"
+  ],
+  "keywords": [
+    "magpie",
+    "magpie-plugin",
+    "opencode",
+    "opencode-plugin",
+    "provider",
+    "croli",
+    "local",
+    "openai-compatible"
+  ],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/quinn929/magpie-croli-free.git"
+  },
+  "homepage": "https://github.com/quinn929/magpie-croli-free#readme",
+  "bugs": {
+    "url": "https://github.com/quinn929/magpie-croli-free/issues"
+  },
+  "engines": {
+    "node": "^22.19.0 || >=24.0.0"
+  },
+  "magpie": {
+    "name": "Croli 免费路由 Croli Free",
+    "icon": "https://raw.githubusercontent.com/quinn929/magpie-croli-free/main/croli-icon.svg",
+    "summary": {
+      "zh": "自动发现 Croli 免费本机路由，支持多账号与积分余额。",
+      "en": "Auto-discover Croli free local routes, with multi-account support and credit balance."
+    },
+    "maxConcurrency": 4
+  },
+  "scripts": {
+    "test": "node --test",
+    "check": "node scripts/check.mjs",
+    "verify:live": "node scripts/verify-live.mjs"
+  }
+}
