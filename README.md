@@ -6,6 +6,12 @@
 
 独立维护版本，基于 [GYSoaring/magpie-croli-local](https://github.com/GYSoaring/magpie-croli-local) 的 MIT 代码继续开发。插件不把设备路由或 API Key 写进仓库。
 
+## 界面
+
+![Croli 免费路由 Croli Free 的账号卡片：每个 Croli 账号独立显示积分余额与今日免费额度](https://github.com/user-attachments/assets/e841461d-a577-493f-8ef7-4c5aff7f9664)
+
+截图里的两个 Croli 账号各占一张卡片，余额和今日免费额度分开显示；换号后重新“自动发现本机 Croli”，旧卡片会保留而不是被覆盖（截图中账号名已打码）。
+
 ## 默认模型顺序
 
 1. GPT-6.1 Sol
@@ -98,6 +104,16 @@ http://127.0.0.1:50596/r/.../v1 | <API Key>
 - 如果本地接口验证失败，插件不会退回远程地址。
 
 详见 [SECURITY.md](./SECURITY.md)。
+
+## 常见问题
+
+### 为什么某个账号显示“该账号已退出 Croli 登录，积分暂时查不到”？
+
+积分余额是用该账号自己的 Croli 登录令牌（JWT）向官方接口查询的。账号在 Croli 里退出登录、或切到另一个账号后，Croli 会吊销这个令牌，连续期也会被拒绝，所以查询只能拿到 HTTP 401。
+
+聊天不受影响：聊天走本机路由，用的 Key 来自当前正在运行的 Croli 进程。
+
+处理方式：在 Croli 切回该账号（或重新登录），插件一分钟内会自动恢复余额；如果没恢复，在 Magpie 里对这个账号重新点“自动发现本机 Croli”。0.1.0 会把 401 原样显示成“积分查询失败：Croli 积分接口 HTTP 401”，0.1.1 起改为上面的提示。
 
 ## 开发
 
