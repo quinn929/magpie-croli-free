@@ -106,4 +106,4 @@ npm run check
 
 ## 声明
 
-这是社区维护的非官方插件，与 Croli 或 Magpie 官方无隶属关系。项目基于 GYSoaring 的 `magpie-croli-local`（MIT）继续开发，保留原作者版权与 NOTICE attribution。插件图标来自 Croli 桌面客户端自带资源，仅用于标识兼容对象；品牌权利归原权利人所有。
+这是社区维护的非官方插件，与 Croli 或 Magpie 官方无隶属关系。项目基于 GYSoaring 的 `magpie-croli-local`（MIT）继续开发，保留原作者版权与 NOTICE attribution。插件图标为本项目原创 SVG，仅用于标识兼容对象；Croli 品牌权利归原权利人所有。
