@@ -1,4 +1,6 @@
-# Croli 免费路由 Croli Free
+# Croli 免费路由 Croli Free：修复 0.0.19 自动发现失败、换号覆盖账号、查不到积分；本机零配置、多账号隔离、余额直显
+
+**优势：不用手填地址和 Key，自动发现本机 Croli；每个 Croli 账号独立，不串号；账号卡片直接显示积分余额和今日免费额度。**
 
 [Magpie](https://usemagpie.ai/) 供应商插件：自动发现 Croli 免费本机路由，把 **GPT-6.1 Sol、Claude Opus 5.5、GPT-5.6 Sol、Claude Sonnet 5.5** 放到模型选择列表前面。
 
