@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.4.0 - 2026-12-01
+
+- Add `auth.checkin`: read `GET https://ds.croli.net/credits/v1/ops/home`, locate the `daily-checkin` task, and submit `POST https://ds.croli.net/credits/v1/ops/checkin` with the server-provided `taskId`.
+- Read `creditsAwarded`, `alreadyCheckedIn` and `streak` back from the check-in response, then re-read the task tree to confirm the task is actually `claimed`/`completed`.
+- Map the provider result to Magpie's outcomes: `claimed`, `done`, `ineligible`, `inactive`, `captcha` and `failed`, with a readable Chinese message and the current streak.
+- Keep each account isolated: every check-in uses that account's own Croli web JWT. On HTTP 401/403 the plugin refreshes only that account's token once, then retries; a revoked sign-in returns a normal failure that Magpie can retry later.
+- Deduplicate concurrent check-ins per Croli `uid` and clear that account's cached credit usage after the attempt.
+- Show a `立即签到` card action when the host supports `magpie.cardActions`; clicking it after today's check-in returns `done` without claiming twice.
+- Magpie schedules automatic check-in once per Beijing day per signed-in account when the provider's daily check-in setting is enabled; the plugin does not run its own timer.
+- Add check-in unit tests for task discovery, already-done short circuit, claimed flow, `alreadyCheckedIn`, inactive tasks, 401 propagation, and a 2xx without a state change.
+
 ## 0.3.0 - 2026-12-01
 
 - Match Croli 0.0.20's actual web sign-in parameters: public client `znV4SkcUsY1AektQ`, scope `profile email offline_access`, PKCE S256 and a loopback `/callback` redirect.

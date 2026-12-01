@@ -3,7 +3,7 @@
   "name": "Croli 免费路由 Croli Free",
   "providers": ["croli-free"],
   "summary": {
-    "en": "Auto-discover Croli free routes; desktop-matching web sign-in, automatic device reuse/registration, per-account signed chat and credits (macOS / Windows).",
-    "zh": "自动发现 Croli 免费路由；网页登录复刻桌面端参数与 UA，自动复用/注册本机设备，多账号独立聊天与积分余额（macOS / Windows）。"
+    "en": "Auto-discover Croli free routes; desktop-matching web sign-in, automatic device reuse/registration, per-account signed chat, credits and daily check-in (macOS / Windows).",
+    "zh": "自动发现 Croli 免费路由；网页登录复刻桌面端参数与 UA，自动复用/注册本机设备，多账号独立聊天、积分余额与每日签到（macOS / Windows）。"
   }
 }

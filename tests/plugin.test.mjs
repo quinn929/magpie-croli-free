@@ -663,3 +663,101 @@ test("a stale local route falls back to the same account's cloud route", async (
   assert.equal(response.status, 200);
   assert.equal(chatURL, "https://ds.croli.net/v1/chat/completions");
 });
+
+test("checkin claims the daily task and exposes a manual card action", async () => {
+  const dirs = tempDirs();
+  const sub = "user_checkin";
+  const token = accountToken(sub);
+  let claims = 0;
+
+  const fetchImpl = async (url) => {
+    const text = String(url);
+    if (text.endsWith("/credits/v1/account/balance")) {
+      return {
+        ok: true,
+        status: 200,
+        async json() {
+          return { balance: 5000 };
+        },
+      };
+    }
+    if (text === "https://ds.croli.net/credits/v1/ops/checkin") {
+      claims += 1;
+      return {
+        ok: true,
+        status: 200,
+        async json() {
+          return {
+            alreadyCheckedIn: false,
+            creditsAwarded: 100,
+            streak: { current: 4, longest: 4 },
+          };
+        },
+      };
+    }
+    assert.equal(text, "https://ds.croli.net/credits/v1/ops/home");
+    return {
+      ok: true,
+      status: 200,
+      async json() {
+        return {
+          enabled: true,
+          programs: [
+            {
+              id: 1,
+              key: "daily-checkin",
+              status: "active",
+              tasks: [
+                {
+                  id: 1,
+                  key: "daily-checkin",
+                  status: claims === 0 ? "in_progress" : "claimed",
+                  progress: claims === 0 ? 0 : 1,
+                  target: 1,
+                  streak: { current: claims === 0 ? 3 : 4 },
+                  milestones: [
+                    {
+                      index: 0,
+                      status: claims === 0 ? "locked" : "claimed",
+                      credits: 100,
+                    },
+                  ],
+                },
+              ],
+            },
+          ],
+        };
+      },
+    };
+  };
+
+  const plugin = await CroliLocalPlugin(
+    { magpie: { cardActions: true } },
+    {
+      env: {},
+      magpieConfigDir: dirs.magpie,
+      croliDataDir: dirs.croli,
+      fetchImpl,
+    },
+  );
+  const auth = {
+    access: KEY,
+    refresh: "refresh-checkin",
+    uid: sub,
+    metadata: {
+      croliUserId: sub,
+      croliAccessToken: token,
+      croliExpiresAt: new Date(Date.now() + 3600_000).toISOString(),
+    },
+  };
+
+  const usage = await plugin.auth.usage(async () => auth);
+  assert.deepEqual(usage.actions, [{ id: "checkin", label: "立即签到" }]);
+
+  const result = await plugin.auth.checkin(async () => auth);
+  assert.equal(result.outcome, "claimed");
+  assert.equal(result.credit, 100);
+  assert.equal(result.streak, 4);
+  assert.equal(claims, 1);
+  assert.match(result.message, /签到成功，\+100 积分/);
+});

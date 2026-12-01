@@ -22,6 +22,7 @@ import {
   createCloudConnection,
   CroliCloudError,
 } from "./src/cloud.mjs";
+import { checkinCroliAccount } from "./src/checkin.mjs";
 import { startCroliOAuth } from "./src/oauth.mjs";
 
 const PROVIDER = "croli-free";
@@ -183,6 +184,8 @@ export const CroliLocalPlugin = async (ctx = {}, options = {}) => {
   let cacheUntil = 0;
   let pendingManualConnection = null;
   const creditCache = new Map();
+  const checkinInFlight = new Map();
+  const cardActions = ctx?.magpie?.cardActions === true;
 
   const discoveryOptions = (auth, extraConnections = []) => ({
     auth,
@@ -210,6 +213,84 @@ export const CroliLocalPlugin = async (ctx = {}, options = {}) => {
     deviceKey: options.deviceKey,
     magpieConfigDir: options.magpieConfigDir,
   });
+
+  const checkinOptions = (signal) => ({
+    fetchImpl,
+    env: options.env,
+    timeoutMs: 15000,
+    ...(signal ? { signal } : {}),
+  });
+
+  const checkinForAuth = async (auth, signal) => {
+    let account = accountFromAuth(auth);
+    if (!account?.accessToken) {
+      return {
+        outcome: "failed",
+        message:
+          "这个账号没有保存 Croli 网页登录令牌，无法签到；请用“登录 Croli 账号（网页授权）”重新授权。",
+      };
+    }
+
+    const uid = account.uid || "unknown";
+    const running = checkinInFlight.get(uid);
+    if (running) return running;
+
+    const task = (async () => {
+      try {
+        const attempt = () =>
+          checkinCroliAccount(account.accessToken, checkinOptions(signal));
+        try {
+          return await attempt();
+        } catch (error) {
+          if (error?.status !== 401 && error?.status !== 403) throw error;
+          if (!account.refreshToken) {
+            return {
+              outcome: "failed",
+              message:
+                "该账号已退出 Croli 登录，无法签到；在 Croli 切回该账号后会自动恢复。",
+            };
+          }
+
+          let refreshed;
+          try {
+            refreshed = await refreshCroliAccount(auth, accountOptions());
+          } catch {
+            return {
+              outcome: "failed",
+              message: "Croli 登录态已失效，请重新做一次网页授权后再签到。",
+            };
+          }
+          if (!refreshed?.accessToken) {
+            return {
+              outcome: "failed",
+              message: "Croli 登录态已失效，请重新做一次网页授权后再签到。",
+            };
+          }
+          account = refreshed;
+          if (auth && typeof auth === "object") {
+            auth.metadata = {
+              ...(auth.metadata ?? {}),
+              ...(refreshed.metadata ?? {}),
+            };
+          }
+          return await attempt();
+        }
+      } catch (error) {
+        return {
+          outcome: "failed",
+          message: `签到失败：${String(error?.message ?? error)}`.slice(0, 500),
+        };
+      } finally {
+        creditCache.delete(uid);
+      }
+    })();
+
+    checkinInFlight.set(uid, task);
+    void task.finally(() => {
+      if (checkinInFlight.get(uid) === task) checkinInFlight.delete(uid);
+    });
+    return task;
+  };
 
   const cloudForAuth = async (auth, extra = {}) => {
     const account = accountFromAuth(auth);
@@ -690,6 +771,9 @@ export const CroliLocalPlugin = async (ctx = {}, options = {}) => {
             plan: "Croli",
             balance: `${credits.balance} 积分`,
             windows: creditWindows(credits),
+            ...(cardActions
+              ? { actions: [{ id: "checkin", label: "立即签到" }] }
+              : {}),
           };
           creditCache.set(key, { until: Date.now() + 30000, value });
           return value;
@@ -710,6 +794,21 @@ export const CroliLocalPlugin = async (ctx = {}, options = {}) => {
             error: `积分查询失败：${String(error?.message ?? error)}；聊天仍可使用。`,
           };
         }
+      },
+      async checkin(getAuth) {
+        const auth = await getAuth();
+        return checkinForAuth(auth);
+      },
+      async action(getAuth, _provider, { id, signal } = {}) {
+        if (id !== "checkin") {
+          throw new Error(`未知的 Croli 操作：${id}`);
+        }
+        const auth = await getAuth();
+        const result = await checkinForAuth(auth, signal);
+        if (result.outcome === "failed") {
+          throw new Error(result.message || "签到失败");
+        }
+        return { message: result.message || "签到完成" };
       },
     },
 

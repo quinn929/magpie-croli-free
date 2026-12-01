@@ -30,6 +30,8 @@ const cfg = {};
 plugin.config(cfg);
 assert.equal(cfg.provider[_internal.PROVIDER].api, _internal.DEFAULT_BASE);
 assert.ok(Object.keys(cfg.provider[_internal.PROVIDER].models).length > 0);
+assert.equal(typeof plugin.auth.checkin, "function");
+assert.equal(typeof plugin.auth.action, "function");
 
 function files(dir) {
   const out = [];
