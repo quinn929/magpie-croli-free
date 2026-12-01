@@ -1,6 +1,6 @@
-# Croli 免费路由 Croli Free：修复 0.0.19 自动发现失败、换号覆盖账号、查不到积分；本机零配置、多账号隔离、余额直显
+# Croli 免费路由 Croli Free：自动发现本机 Croli 一键登录、多账号隔离、积分余额直显（macOS / Windows）
 
-**优势：不用手填地址和 Key，自动发现本机 Croli；每个 Croli 账号独立，不串号；账号卡片直接显示积分余额和今日免费额度。**
+**解决的问题：Croli 0.0.19 插件自动发现失败、换号后账号被覆盖、查不到积分余额。优势：不用手填地址和 Key，不串号，余额一眼看到。**
 
 [Magpie](https://usemagpie.ai/) 供应商插件：自动发现 Croli 免费本机路由，把 **GPT-6.1 Sol、Claude Opus 5.5、GPT-5.6 Sol、Claude Sonnet 5.5** 放到模型选择列表前面。
 
@@ -43,7 +43,7 @@ http://127.0.0.1:<端口>/r/<当前路由>/v1
 
 ## 安装
 
-在 Magpie 的插件发现页搜索 **Croli Free**，或运行：
+Magpie 插件发现页的索引来自 GitHub `magpie-plugin` 话题，索引刷新后可以直接搜到 **Croli Free**；索引还没刷新时，用下面的命令安装：
 
 ```powershell
 magpie plugin add github:quinn929/magpie-croli-free
