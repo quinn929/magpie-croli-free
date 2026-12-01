@@ -1,6 +1,6 @@
 {
   "name": "magpie-croli-free",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Croli 免费本机路由的 Magpie 插件：自动发现、多账号、积分余额。",
   "type": "module",
   "main": "./index.mjs",
