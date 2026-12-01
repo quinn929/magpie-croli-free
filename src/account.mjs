@@ -10,7 +10,7 @@ export const CROLI_CREDITS_BALANCE_URL =
 // Clerk 的公开 OAuth 客户端 id。优先使用 JWT 里的 client_id；这里只是旧 token
 // 没有该字段时的兜底，和 Croli 官方插件使用的公开客户端一致。
 const DEFAULT_CLERK_CLIENT_ID = "znV4SkcUsY1AektQ";
-const USER_AGENT = "magpie-croli-free/0.1.0";
+const USER_AGENT = "magpie-croli-free/0.1.1";
 const REFRESH_WINDOW_MS = 6 * 60 * 60 * 1000;
 
 function secret(value) {
