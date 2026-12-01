@@ -4,13 +4,14 @@ import path from "node:path";
 
 export const CROLI_USERINFO_URL = "https://clerk.croli.net/oauth/userinfo";
 export const CROLI_TOKEN_URL = "https://clerk.croli.net/oauth/token";
+export const CROLI_AUTHORIZE_URL = "https://clerk.croli.net/oauth/authorize";
 export const CROLI_CREDITS_BALANCE_URL =
   "https://ds.croli.net/credits/v1/account/balance";
 
 // Clerk 的公开 OAuth 客户端 id。优先使用 JWT 里的 client_id；这里只是旧 token
 // 没有该字段时的兜底，和 Croli 官方插件使用的公开客户端一致。
-const DEFAULT_CLERK_CLIENT_ID = "znV4SkcUsY1AektQ";
-const USER_AGENT = "magpie-croli-free/0.1.1";
+export const DEFAULT_CLERK_CLIENT_ID = "znV4SkcUsY1AektQ";
+const USER_AGENT = "magpie-croli-free/0.2.0";
 const REFRESH_WINDOW_MS = 6 * 60 * 60 * 1000;
 
 function secret(value) {
@@ -135,7 +136,7 @@ function withProfile(account, info) {
   const infoUserId = secret(info?.userId || info?.user_id);
   if (infoUserId && infoUserId !== account.uid) return account;
 
-  const email = secret(info?.email);
+  const email = secret(info?.email) || secret(info?.email_address);
   const name = secret(info?.name);
   const accountId =
     email || name || account.accountId || croliAccountLabel(account.uid);
@@ -386,7 +387,7 @@ export async function refreshCroliAccount(auth, options = {}) {
       ? desktop.refreshToken
       : existing.refreshToken;
   if (!preferredRefresh) {
-    throw new Error("Croli 登录态没有 refresh token，请重新导入本机登录态");
+    throw new Error("Croli 登录态没有 refresh token，请重新登录这个账号");
   }
 
   let renewed;
