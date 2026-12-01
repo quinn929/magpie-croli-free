@@ -1,7 +1,7 @@
 {
   "name": "magpie-croli-free",
-  "version": "0.1.1",
-  "description": "Croli 免费本机路由的 Magpie 插件：自动发现、多账号、积分余额。",
+  "version": "0.2.0",
+  "description": "Croli 免费本机路由的 Magpie 插件：自动发现、网页授权多账号、积分余额。",
   "type": "module",
   "main": "./index.mjs",
   "exports": "./index.mjs",
@@ -42,8 +42,8 @@
     "name": "Croli 免费路由 Croli Free",
     "icon": "https://raw.githubusercontent.com/quinn929/magpie-croli-free/main/croli-icon.svg",
     "summary": {
-      "zh": "自动发现 Croli 免费本机路由，支持多账号与积分余额。",
-      "en": "Auto-discover Croli free local routes, with multi-account support and credit balance."
+      "zh": "自动发现 Croli 免费本机路由，支持网页授权多账号与积分余额。",
+      "en": "Auto-discover Croli free local routes, with web sign-in for multiple accounts and credit balances."
     },
     "maxConcurrency": 4
   },
