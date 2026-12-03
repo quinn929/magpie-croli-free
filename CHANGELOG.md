@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.5.0 - 2026-12-02
+
+- Add GitHub Actions CI across Ubuntu, macOS and Windows, on Node 22 and 24.
+- Add a Trusted Publishing workflow: pushing a `v*` tag publishes with npm provenance and no stored npm token.
+- Add README install entry points for npm and `magpie://plugin?name=magpie-croli-free`.
+- Add `docs/RELEASING.md` with the one-time Trusted Publisher setup and release checklist.
+- Skip POSIX `0600` assertions on Windows, where Node does not expose those file modes.
+
 ## 0.4.0 - 2026-12-01
 
 - Add `auth.checkin`: read `GET https://ds.croli.net/credits/v1/ops/home`, locate the `daily-checkin` task, and submit `POST https://ds.croli.net/credits/v1/ops/checkin` with the server-provided `taskId`.

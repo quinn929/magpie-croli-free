@@ -331,10 +331,12 @@ test("a web-only account without a desktop key registers its own chat device", a
     registration.deviceId,
   );
   assert.ok(chatHeaders.get("x-croli-signature"));
-  assert.equal(
-    fs.statSync(path.join(dirs.magpie, "croli-free-device.json")).mode & 0o777,
-    0o600,
-  );
+  if (process.platform !== "win32") {
+    assert.equal(
+      fs.statSync(path.join(dirs.magpie, "croli-free-device.json")).mode & 0o777,
+      0o600,
+    );
+  }
 });
 
 test("automatic sign-in imports a verified provider from Magpie", async () => {

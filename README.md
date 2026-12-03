@@ -2,6 +2,10 @@
 
 **解决的问题：Croli 插件自动发现失败、换号后账号被覆盖、退出账号后积分 401、网页授权账号只能看余额不能聊天、每天要手动去任务中心签到。优势：不用手填地址和 Key；网页登录复刻 Croli 桌面端的 OAuth 参数与 UA，登录后自动复用/注册本机设备，macOS / Windows 多账号各自签名聊天、不串号；积分余额、今日免费额度和每日签到一眼看到。**
 
+> **安装**：`magpie plugin add magpie-croli-free` · [`magpie://plugin?name=magpie-croli-free`](magpie://plugin?name=magpie-croli-free)
+>
+> 想装 GitHub 上的最新代码：`magpie plugin add github:quinn929/magpie-croli-free`
+
 [Magpie](https://usemagpie.ai/) 供应商插件：自动发现 Croli 免费本机路由，也可以用网页授权单独登录任意 Croli 账号。macOS 上会优先复用 Croli 桌面端已经注册在本机的设备钥匙；账号没有桌面设备钥匙时，会自动注册一把只属于该账号的插件设备钥匙，为每个账号建立独立签名聊天路由，把 **GPT-6.1 Sol、Claude Opus 5.5、GPT-5.6 Sol、Claude Sonnet 5.5、DeepSeek V4.1 Flash** 放到模型选择列表前面。
 
 独立维护版本，基于 [GYSoaring/magpie-croli-local](https://github.com/GYSoaring/magpie-croli-local) 的 MIT 代码继续开发。插件不把设备路由、设备私钥或 API Key 写进仓库。
@@ -73,11 +77,25 @@ http://127.0.0.1:<端口>/r/<当前路由>/v1
 
 ## 安装
 
-Magpie 插件发现页的索引来自 GitHub `magpie-plugin` 话题，索引刷新后可以直接搜到 **Croli Free**；索引还没刷新时，用下面的命令安装：
+npm 上的最新版包含每日签到与自动签到。推荐按包名安装：
 
-```powershell
+```bash
+magpie plugin add magpie-croli-free
+```
+
+也可以直接打开 Magpie 的插件详情页：
+
+```text
+magpie://plugin?name=magpie-croli-free
+```
+
+如果 npm 索引还没刷新，或想直接装仓库当前代码：
+
+```bash
 magpie plugin add github:quinn929/magpie-croli-free
 ```
+
+GitHub 上打了 `magpie-plugin` topic 的仓库也会出现在「非官方插件 · GitHub」，但这一栏按 Star 排序；刚发布的仓库可能排在很后面，用上面的包名或链接最稳。
 
 ## 使用
 
@@ -214,6 +232,8 @@ Magpie 每个北京日对每个已登录账号调用一次 `auth.checkin`，前�
 npm test
 npm run check
 ```
+
+发布流程见 [docs/RELEASING.md](./docs/RELEASING.md)。
 
 ## 声明
 

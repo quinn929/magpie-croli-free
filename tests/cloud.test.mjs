@@ -343,7 +343,9 @@ test("keeps one plugin device key per Croli account in a 0600 file", () => {
   assert.equal(first.deviceId, again.deviceId);
   assert.notEqual(first.deviceId, other.deviceId);
   const file = path.join(dir, "croli-free-device.json");
-  assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+  if (process.platform !== "win32") {
+    assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+  }
   assert.doesNotMatch(fs.readFileSync(file, "utf8"), /access_token|refresh_token|eyJ/);
 });
 
@@ -358,7 +360,9 @@ test("stores a Windows plugin device under APPDATA", () => {
     device.file,
     path.join(appData, "magpie", "croli-free-device.json"),
   );
-  assert.equal(fs.statSync(device.file).mode & 0o777, 0o600);
+  if (process.platform !== "win32") {
+    assert.equal(fs.statSync(device.file).mode & 0o777, 0o600);
+  }
 });
 
 test("registers a plugin device with the Croli challenge signature", async () => {
