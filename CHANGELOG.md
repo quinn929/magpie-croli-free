@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.6.0 - 2026-12-03
+
+- Add the per-account `daily-first-chat` reward: read the task center, report Croli's `agent_turn_completed` event with a fresh UUID, and read `autoGrantedCredits` plus the task state back.
+- Run the first-chat reward after daily check-in when the new `auto_first_chat` plugin option is enabled; skip accounts whose task is already `claimed`/`completed`.
+- Keep accounts isolated: each account uses its own Croli JWT and event id, with the same 401/403 refresh path as check-in.
+- Add a manual `领首次对话` card action alongside `立即签到`.
+- Document that Croli's task center is event-driven and that a normal chat completion does not advance this task.
+- Add unit tests for task discovery, already-claimed short circuit, event reporting, pending verification and no-grant handling.
+
 ## 0.5.0 - 2026-12-02
 
 - Add GitHub Actions CI across Ubuntu, macOS and Windows, on Node 22 and 24.

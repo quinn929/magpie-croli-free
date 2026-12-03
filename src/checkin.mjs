@@ -1,9 +1,17 @@
+import crypto from "node:crypto";
+
 import { croliUserAgent } from "./ua.mjs";
 
 export const CROLI_OPS_HOME_URL = "https://ds.croli.net/credits/v1/ops/home";
 export const CROLI_OPS_CHECKIN_URL =
   "https://ds.croli.net/credits/v1/ops/checkin";
+export const CROLI_OPS_EVENTS_URL =
+  "https://ds.croli.net/credits/v1/ops/events";
+export const CROLI_OPS_TASKS_URL =
+  "https://ds.croli.net/credits/v1/ops/tasks";
 export const CHECKIN_TASK_KEY = "daily-checkin";
+export const FIRST_CHAT_TASK_KEY = "daily-first-chat";
+export const FIRST_CHAT_EVENT_KEY = "agent_turn_completed";
 
 const DONE_STATUSES = new Set([
   "claimed",
@@ -88,13 +96,16 @@ async function requestJson(
     body,
     fetchImpl = globalThis.fetch,
     env,
+    operation = "签到",
     timeoutMs = 15000,
     signal,
   } = {},
 ) {
   const accessToken = secret(token);
   if (!accessToken) {
-    throw new CroliCheckinError("Croli 签到需要账号的网页登录令牌");
+    throw new CroliCheckinError(
+      `Croli ${operation}需要账号的网页登录令牌`,
+    );
   }
   if (typeof fetchImpl !== "function") {
     throw new CroliCheckinError("当前环境没有 fetch");
@@ -123,10 +134,10 @@ async function requestJson(
     });
   } catch (error) {
     if (error?.name === "AbortError" || error?.name === "TimeoutError") {
-      throw new CroliCheckinError("Croli 签到请求超时");
+      throw new CroliCheckinError(`Croli ${operation}请求超时`);
     }
     throw new CroliCheckinError(
-      `Croli 签到请求失败：${String(error?.message ?? error)}`,
+      `Croli ${operation}请求失败：${String(error?.message ?? error)}`,
     );
   }
 
@@ -142,12 +153,14 @@ async function requestJson(
         ? "Croli 登录态已失效"
         : errorMessage(payload) || "请求失败";
     throw new CroliCheckinError(
-      `Croli 签到接口 HTTP ${status || "?"}：${detail}`,
+      `Croli ${operation}接口 HTTP ${status || "?"}：${detail}`,
       { status, code },
     );
   }
   if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
-    throw new CroliCheckinError("Croli 签到接口没有返回有效 JSON");
+    throw new CroliCheckinError(
+      `Croli ${operation}接口没有返回有效 JSON`,
+    );
   }
   return payload;
 }
@@ -169,7 +182,52 @@ export async function submitCheckin(accessToken, taskId, options = {}) {
   });
 }
 
-export function findCheckinTask(home) {
+export function submitFirstChatEvent(accessToken, options = {}) {
+  const eventId = secret(options.eventId) || crypto.randomUUID();
+  const metadata =
+    options.metadata &&
+    typeof options.metadata === "object" &&
+    !Array.isArray(options.metadata)
+      ? options.metadata
+      : { source: "task_center" };
+  const { eventId: _eventId, metadata: _metadata, ...requestOptions } = options;
+  return requestJson(CROLI_OPS_EVENTS_URL, {
+    ...requestOptions,
+    method: "POST",
+    token: accessToken,
+    operation: "每日首次对话",
+    body: {
+      eventKey: FIRST_CHAT_EVENT_KEY,
+      eventId,
+      metadata,
+    },
+  });
+}
+
+export async function claimOpsTask(
+  accessToken,
+  taskId,
+  milestoneIndex,
+  periodKey,
+  options = {},
+) {
+  const id = String(taskId ?? "").trim();
+  if (!id) {
+    throw new CroliCheckinError("Croli 任务缺少 taskId");
+  }
+  const body = { milestoneIndex };
+  const period = String(periodKey ?? "").trim();
+  if (period) body.periodKey = period;
+  return requestJson(`${CROLI_OPS_TASKS_URL}/${encodeURIComponent(id)}/claim`, {
+    ...options,
+    method: "POST",
+    token: accessToken,
+    operation: "每日首次对话",
+    body,
+  });
+}
+
+function findTask(home, taskKey) {
   const data = unwrapData(home);
   if (!data || data.enabled === false) return null;
   const programs = Array.isArray(data.programs) ? data.programs : [];
@@ -180,13 +238,21 @@ export function findCheckinTask(home) {
       if (
         task &&
         typeof task === "object" &&
-        String(task.key ?? "").trim() === CHECKIN_TASK_KEY
+        String(task.key ?? "").trim() === taskKey
       ) {
         return { task, program };
       }
     }
   }
   return null;
+}
+
+export function findCheckinTask(home) {
+  return findTask(home, CHECKIN_TASK_KEY);
+}
+
+export function findFirstChatTask(home) {
+  return findTask(home, FIRST_CHAT_TASK_KEY);
 }
 
 export function taskDone(task) {
@@ -199,6 +265,30 @@ export function taskDone(task) {
       typeof milestone === "object" &&
       DONE_STATUSES.has(statusOf(milestone.status)),
   );
+}
+
+export function taskClaimable(task) {
+  if (!task || typeof task !== "object") return null;
+  const milestones = Array.isArray(task.milestones) ? task.milestones : [];
+  const milestone = milestones.find(
+    (item) =>
+      item &&
+      typeof item === "object" &&
+      statusOf(item.status) === "claimable",
+  );
+  if (milestone) {
+    return {
+      milestoneIndex: Number.isFinite(Number(milestone.index))
+        ? Number(milestone.index)
+        : 0,
+      periodKey: String(task.periodKey ?? "").trim(),
+    };
+  }
+  if (statusOf(task.status) !== "claimable") return null;
+  return {
+    milestoneIndex: 0,
+    periodKey: String(task.periodKey ?? "").trim(),
+  };
 }
 
 export function checkinState({ task, program } = {}) {
@@ -317,5 +407,138 @@ export async function checkinCroliAccount(accessToken, options = {}) {
   return {
     outcome: "failed",
     message: "Croli 签到接口返回成功，但服务端任务状态还没有变成已签到；稍后会再试。",
+  };
+}
+
+function resultForFirstChatState(state) {
+  if (state === "done") {
+    return { outcome: "done", message: "今日首次对话奖励已领取" };
+  }
+  if (state === "ineligible") {
+    return {
+      outcome: "ineligible",
+      message: "这个账号不能参加 Croli 每日首次对话奖励",
+    };
+  }
+  if (state === "captcha") {
+    return {
+      outcome: "captcha",
+      message: "Croli 要求完成验证码，请在 Croli 客户端里打开一次对话",
+    };
+  }
+  return {
+    outcome: "inactive",
+    message: "Croli 每日首次对话活动当前未开放",
+  };
+}
+
+function firstChatCredit(payload) {
+  return (
+    numberOrNull(payload?.autoGrantedCredits) ??
+    numberOrNull(payload?.auto_granted_credits) ??
+    numberOrNull(payload?.creditsAwarded) ??
+    numberOrNull(payload?.credits_awarded) ??
+    0
+  );
+}
+
+async function claimFirstChat(accessToken, task, options) {
+  const claimable = taskClaimable(task);
+  if (!claimable) return 0;
+  const response = await claimOpsTask(
+    accessToken,
+    task?.id,
+    claimable.milestoneIndex,
+    claimable.periodKey,
+    options,
+  );
+  return firstChatCredit(unwrapData(response));
+}
+
+export async function firstChatCroliAccount(accessToken, options = {}) {
+  const fetchHome = () =>
+    fetchOpsHome(accessToken, {
+      ...options,
+      operation: "每日首次对话",
+    });
+  const home = await fetchHome();
+  const found = findFirstChatTask(home);
+  if (!found) {
+    return { outcome: "inactive", message: "Croli 当前没有每日首次对话活动" };
+  }
+
+  const { task, program } = found;
+  const state = checkinState({ task, program });
+  if (state !== "ready") return resultForFirstChatState(state);
+
+  let credit = 0;
+  if (taskClaimable(task)) {
+    try {
+      credit += await claimFirstChat(accessToken, task, options);
+    } catch (error) {
+      if (error?.status !== 409) throw error;
+    }
+  } else {
+    let response;
+    try {
+      response = await submitFirstChatEvent(accessToken, options);
+    } catch (error) {
+      if (error?.status === 409) {
+        const after = await fetchHome().catch(() => null);
+        const afterFound = after ? findFirstChatTask(after) : null;
+        if (afterFound && taskDone(afterFound.task)) {
+          return { outcome: "done", message: "今日首次对话奖励已领取" };
+        }
+      }
+      throw error;
+    }
+    const payload = unwrapData(response);
+    credit += firstChatCredit(payload);
+    if (payload?.pendingVerification === true) {
+      return {
+        outcome: "pending",
+        message: "Croli 正在验证首次对话奖励，稍后会自动到账。",
+      };
+    }
+  }
+
+  let afterFound = null;
+  try {
+    const after = await fetchHome();
+    afterFound = findFirstChatTask(after);
+  } catch {
+    // 回读只用于确认状态；事件已经成功时不让它把领取判成失败。
+  }
+
+  const afterTask = afterFound?.task;
+  if (afterTask && taskClaimable(afterTask)) {
+    try {
+      credit += await claimFirstChat(accessToken, afterTask, options);
+    } catch (error) {
+      if (error?.status !== 409) throw error;
+    }
+  }
+
+  if (afterTask && taskDone(afterTask)) {
+    return {
+      outcome: "claimed",
+      ...(credit > 0 ? { credit } : {}),
+      message:
+        credit > 0
+          ? `每日首次对话奖励已领取，+${credit} 积分`
+          : "今日首次对话奖励已领取",
+    };
+  }
+  if (credit > 0) {
+    return {
+      outcome: "claimed",
+      credit,
+      message: `每日首次对话奖励已领取，+${credit} 积分`,
+    };
+  }
+  return {
+    outcome: "failed",
+    message:
+      "Croli 已接受首次对话事件，但服务端任务状态还没有变成已领取；稍后会再试。",
   };
 }

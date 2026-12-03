@@ -754,7 +754,10 @@ test("checkin claims the daily task and exposes a manual card action", async () 
   };
 
   const usage = await plugin.auth.usage(async () => auth);
-  assert.deepEqual(usage.actions, [{ id: "checkin", label: "立即签到" }]);
+  assert.deepEqual(usage.actions, [
+    { id: "checkin", label: "立即签到" },
+    { id: "first-chat", label: "领首次对话" },
+  ]);
 
   const result = await plugin.auth.checkin(async () => auth);
   assert.equal(result.outcome, "claimed");
@@ -762,4 +765,133 @@ test("checkin claims the daily task and exposes a manual card action", async () 
   assert.equal(result.streak, 4);
   assert.equal(claims, 1);
   assert.match(result.message, /签到成功，\+100 积分/);
+});
+
+test("daily check-in also claims the per-account first-chat reward", async () => {
+  const dirs = tempDirs();
+  const sub = "user_daily_rewards";
+  const token = accountToken(sub);
+  let checkinPosted = false;
+  let eventPosted = false;
+  let eventCalls = 0;
+
+  const fetchImpl = async (url, init) => {
+    const text = String(url);
+    if (text.endsWith("/credits/v1/account/balance")) {
+      return {
+        ok: true,
+        status: 200,
+        async json() {
+          return { balance: 5000 };
+        },
+      };
+    }
+    if (text === "https://ds.croli.net/credits/v1/ops/checkin") {
+      checkinPosted = true;
+      return {
+        ok: true,
+        status: 200,
+        async json() {
+          return {
+            alreadyCheckedIn: false,
+            creditsAwarded: 100,
+            streak: { current: 4, longest: 4 },
+          };
+        },
+      };
+    }
+    if (text === "https://ds.croli.net/credits/v1/ops/events") {
+      eventCalls += 1;
+      const body = JSON.parse(init.body);
+      assert.equal(body.eventKey, "agent_turn_completed");
+      assert.equal(body.metadata.source, "task_center");
+      eventPosted = true;
+      return {
+        ok: true,
+        status: 200,
+        async json() {
+          return { accepted: true, autoGrantedCredits: 200 };
+        },
+      };
+    }
+    assert.equal(text, "https://ds.croli.net/credits/v1/ops/home");
+    return {
+      ok: true,
+      status: 200,
+      async json() {
+        return {
+          enabled: true,
+          programs: [
+            {
+              id: 1,
+              key: "daily",
+              status: "active",
+              tasks: [
+                {
+                  id: 1,
+                  key: "daily-checkin",
+                  status: checkinPosted ? "claimed" : "in_progress",
+                  progress: checkinPosted ? 1 : 0,
+                  target: 1,
+                  milestones: [
+                    {
+                      index: 0,
+                      status: checkinPosted ? "claimed" : "locked",
+                      credits: 100,
+                    },
+                  ],
+                },
+                {
+                  id: 2,
+                  key: "daily-first-chat",
+                  status: eventPosted ? "claimed" : "in_progress",
+                  progress: eventPosted ? 1 : 0,
+                  target: 1,
+                  claimMode: "auto",
+                  periodKey: "2026-12-03",
+                  milestones: [
+                    {
+                      index: 0,
+                      status: eventPosted ? "claimed" : "locked",
+                      credits: 200,
+                    },
+                  ],
+                },
+              ],
+            },
+          ],
+        };
+      },
+    };
+  };
+
+  const plugin = await CroliLocalPlugin(
+    { magpie: { cardActions: true } },
+    {
+      env: {},
+      magpieConfigDir: dirs.magpie,
+      croliDataDir: dirs.croli,
+      fetchImpl,
+    },
+  );
+  const auth = {
+    access: KEY,
+    uid: sub,
+    metadata: {
+      croliUserId: sub,
+      croliAccessToken: token,
+      croliExpiresAt: new Date(Date.now() + 3600_000).toISOString(),
+    },
+  };
+
+  const result = await plugin.auth.checkin(async () => auth);
+
+  assert.equal(result.outcome, "claimed");
+  assert.equal(result.credit, 300);
+  assert.equal(result.streak, 4);
+  assert.equal(checkinPosted, true);
+  assert.equal(eventPosted, true);
+  assert.equal(eventCalls, 1);
+  assert.match(result.message, /签到成功，\+100 积分/);
+  assert.match(result.message, /每日首次对话奖励已领取，\+200 积分/);
 });

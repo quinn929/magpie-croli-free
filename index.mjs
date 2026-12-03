@@ -22,7 +22,10 @@ import {
   createCloudConnection,
   CroliCloudError,
 } from "./src/cloud.mjs";
-import { checkinCroliAccount } from "./src/checkin.mjs";
+import {
+  checkinCroliAccount,
+  firstChatCroliAccount,
+} from "./src/checkin.mjs";
 import { startCroliOAuth } from "./src/oauth.mjs";
 
 const PROVIDER = "croli-free";
@@ -185,7 +188,9 @@ export const CroliLocalPlugin = async (ctx = {}, options = {}) => {
   let pendingManualConnection = null;
   const creditCache = new Map();
   const checkinInFlight = new Map();
+  const firstChatInFlight = new Map();
   const cardActions = ctx?.magpie?.cardActions === true;
+  const autoFirstChat = () => option("auto_first_chat", true);
 
   const discoveryOptions = (auth, extraConnections = []) => ({
     auth,
@@ -221,24 +226,29 @@ export const CroliLocalPlugin = async (ctx = {}, options = {}) => {
     ...(signal ? { signal } : {}),
   });
 
-  const checkinForAuth = async (auth, signal) => {
+  const runRewardForAuth = async ({
+    auth,
+    inFlight,
+    action,
+    failureLabel,
+    run,
+  }) => {
     let account = accountFromAuth(auth);
     if (!account?.accessToken) {
       return {
         outcome: "failed",
         message:
-          "这个账号没有保存 Croli 网页登录令牌，无法签到；请用“登录 Croli 账号（网页授权）”重新授权。",
+          `这个账号没有保存 Croli 网页登录令牌，无法${action}；请用“登录 Croli 账号（网页授权）”重新授权。`,
       };
     }
 
     const uid = account.uid || "unknown";
-    const running = checkinInFlight.get(uid);
+    const running = inFlight.get(uid);
     if (running) return running;
 
     const task = (async () => {
       try {
-        const attempt = () =>
-          checkinCroliAccount(account.accessToken, checkinOptions(signal));
+        const attempt = () => run(account);
         try {
           return await attempt();
         } catch (error) {
@@ -247,7 +257,7 @@ export const CroliLocalPlugin = async (ctx = {}, options = {}) => {
             return {
               outcome: "failed",
               message:
-                "该账号已退出 Croli 登录，无法签到；在 Croli 切回该账号后会自动恢复。",
+                `该账号已退出 Croli 登录，无法${action}；在 Croli 切回该账号后会自动恢复。`,
             };
           }
 
@@ -257,13 +267,15 @@ export const CroliLocalPlugin = async (ctx = {}, options = {}) => {
           } catch {
             return {
               outcome: "failed",
-              message: "Croli 登录态已失效，请重新做一次网页授权后再签到。",
+              message:
+                `Croli 登录态已失效，请重新做一次网页授权后再${action}。`,
             };
           }
           if (!refreshed?.accessToken) {
             return {
               outcome: "failed",
-              message: "Croli 登录态已失效，请重新做一次网页授权后再签到。",
+              message:
+                `Croli 登录态已失效，请重新做一次网页授权后再${action}。`,
             };
           }
           account = refreshed;
@@ -278,18 +290,69 @@ export const CroliLocalPlugin = async (ctx = {}, options = {}) => {
       } catch (error) {
         return {
           outcome: "failed",
-          message: `签到失败：${String(error?.message ?? error)}`.slice(0, 500),
+          message:
+            `${failureLabel}：${String(error?.message ?? error)}`.slice(0, 500),
         };
       } finally {
         creditCache.delete(uid);
       }
     })();
 
-    checkinInFlight.set(uid, task);
+    inFlight.set(uid, task);
     void task.finally(() => {
-      if (checkinInFlight.get(uid) === task) checkinInFlight.delete(uid);
+      if (inFlight.get(uid) === task) inFlight.delete(uid);
     });
     return task;
+  };
+
+  const checkinForAuth = (auth, signal) =>
+    runRewardForAuth({
+      auth,
+      inFlight: checkinInFlight,
+      action: "签到",
+      failureLabel: "签到失败",
+      run: (account) =>
+        checkinCroliAccount(account.accessToken, checkinOptions(signal)),
+    });
+
+  const firstChatForAuth = (auth, signal) =>
+    runRewardForAuth({
+      auth,
+      inFlight: firstChatInFlight,
+      action: "领取每日首次对话奖励",
+      failureLabel: "每日首次对话奖励失败",
+      run: (account) =>
+        firstChatCroliAccount(account.accessToken, checkinOptions(signal)),
+    });
+
+  const combineDailyResults = (checkin, firstChat) => {
+    const results = [checkin, firstChat].filter(Boolean);
+    const credit = results.reduce(
+      (sum, result) =>
+        sum + (Number.isFinite(Number(result?.credit)) ? Number(result.credit) : 0),
+      0,
+    );
+    const hasClaimed = results.some((result) => result?.outcome === "claimed");
+    const hasFailed = results.some((result) => result?.outcome === "failed");
+    return {
+      outcome: hasClaimed ? "claimed" : hasFailed ? "failed" : "done",
+      ...(credit > 0 ? { credit } : {}),
+      ...(checkin?.streak !== undefined ? { streak: checkin.streak } : {}),
+      message: results
+        .map((result) => String(result?.message ?? "").trim())
+        .filter(Boolean)
+        .join("；"),
+    };
+  };
+
+  const dailyForAuth = async (auth, signal) => {
+    const checkin = await checkinForAuth(auth, signal);
+    if (!autoFirstChat()) return checkin;
+    if (checkin.outcome === "failed" && /没有保存 Croli 网页登录令牌/.test(checkin.message)) {
+      return checkin;
+    }
+    const firstChat = await firstChatForAuth(auth, signal);
+    return combineDailyResults(checkin, firstChat);
   };
 
   const cloudForAuth = async (auth, extra = {}) => {
@@ -456,6 +519,14 @@ export const CroliLocalPlugin = async (ctx = {}, options = {}) => {
           label: "显示不稳定模型",
           description: "显示 gpt-5.6-luna 等在 Croli 上游可能返回 500 的模型。",
           default: false,
+          placement: "top",
+        },
+        {
+          key: "auto_first_chat",
+          label: "自动领取每日首次对话",
+          description:
+            "每日签到后，按 Croli 客户端协议为每个账号上报一次 agent_turn_completed，领取 200 积分。",
+          default: true,
           placement: "top",
         },
       ],
@@ -772,7 +843,12 @@ export const CroliLocalPlugin = async (ctx = {}, options = {}) => {
             balance: `${credits.balance} 积分`,
             windows: creditWindows(credits),
             ...(cardActions
-              ? { actions: [{ id: "checkin", label: "立即签到" }] }
+              ? {
+                  actions: [
+                    { id: "checkin", label: "立即签到" },
+                    { id: "first-chat", label: "领首次对话" },
+                  ],
+                }
               : {}),
           };
           creditCache.set(key, { until: Date.now() + 30000, value });
@@ -797,18 +873,25 @@ export const CroliLocalPlugin = async (ctx = {}, options = {}) => {
       },
       async checkin(getAuth) {
         const auth = await getAuth();
-        return checkinForAuth(auth);
+        return dailyForAuth(auth);
       },
       async action(getAuth, _provider, { id, signal } = {}) {
-        if (id !== "checkin") {
+        if (id !== "checkin" && id !== "first-chat") {
           throw new Error(`未知的 Croli 操作：${id}`);
         }
         const auth = await getAuth();
-        const result = await checkinForAuth(auth, signal);
+        const result =
+          id === "first-chat"
+            ? await firstChatForAuth(auth, signal)
+            : await checkinForAuth(auth, signal);
         if (result.outcome === "failed") {
-          throw new Error(result.message || "签到失败");
+          throw new Error(
+            result.message || (id === "first-chat" ? "领取失败" : "签到失败"),
+          );
         }
-        return { message: result.message || "签到完成" };
+        return {
+          message: result.message || (id === "first-chat" ? "领取完成" : "签到完成"),
+        };
       },
     },
 

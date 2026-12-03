@@ -4,9 +4,14 @@ import assert from "node:assert/strict";
 import {
   CHECKIN_TASK_KEY,
   CROLI_OPS_CHECKIN_URL,
+  CROLI_OPS_EVENTS_URL,
   CROLI_OPS_HOME_URL,
+  FIRST_CHAT_TASK_KEY,
   checkinCroliAccount,
+  findFirstChatTask,
   findCheckinTask,
+  firstChatCroliAccount,
+  taskClaimable,
   taskDone,
 } from "../src/checkin.mjs";
 
@@ -48,12 +53,53 @@ function home(value = task(), programStatus = "active", enabled = true) {
   };
 }
 
+function firstChatTask(overrides = {}) {
+  return {
+    id: 2,
+    key: FIRST_CHAT_TASK_KEY,
+    status: "in_progress",
+    progress: 0,
+    target: 1,
+    periodKey: "2026-12-03",
+    claimMode: "auto",
+    milestones: [{ index: 0, count: 1, credits: 200, status: "locked" }],
+    ...overrides,
+  };
+}
+
+function firstChatHome(
+  value = firstChatTask(),
+  programStatus = "active",
+  enabled = true,
+) {
+  return {
+    enabled,
+    timezone: "Asia/Shanghai",
+    programs: [
+      {
+        id: 2,
+        key: FIRST_CHAT_TASK_KEY,
+        status: programStatus,
+        tasks: [value],
+      },
+    ],
+  };
+}
+
 test("finds daily-checkin inside the ops home task tree", () => {
   const found = findCheckinTask(home());
   assert.equal(found.task.key, CHECKIN_TASK_KEY);
   assert.equal(found.program.status, "active");
   assert.equal(findCheckinTask({ enabled: false, programs: [] }), null);
   assert.equal(findCheckinTask({ programs: [] }), null);
+});
+
+test("finds daily-first-chat inside the ops home task tree", () => {
+  const found = findFirstChatTask(firstChatHome());
+  assert.equal(found.task.key, FIRST_CHAT_TASK_KEY);
+  assert.equal(found.task.periodKey, "2026-12-03");
+  assert.equal(findFirstChatTask({ enabled: false, programs: [] }), null);
+  assert.equal(findFirstChatTask({ programs: [] }), null);
 });
 
 test("an already checked-in task is done without posting", async () => {
@@ -200,4 +246,128 @@ test("taskDone accepts milestones as well as task status", () => {
     }),
     true,
   );
+});
+
+test("detects a claimable first-chat milestone", () => {
+  assert.deepEqual(
+    taskClaimable(
+      firstChatTask({
+        status: "claimable",
+        progress: 1,
+        milestones: [{ index: 0, status: "claimable" }],
+      }),
+    ),
+    { milestoneIndex: 0, periodKey: "2026-12-03" },
+  );
+  assert.equal(taskClaimable(firstChatTask()), null);
+});
+
+test("an already-claimed first-chat task is done without reporting an event", async () => {
+  let posts = 0;
+  const fetchImpl = async (_url, init) => {
+    if (init?.method === "POST") posts += 1;
+    return jsonResponse(
+      firstChatHome(
+        firstChatTask({
+          status: "claimed",
+          progress: 1,
+          milestones: [{ index: 0, status: "claimed", credits: 200 }],
+        }),
+      ),
+    );
+  };
+
+  const result = await firstChatCroliAccount("first-chat-token", {
+    fetchImpl,
+    env: {},
+  });
+
+  assert.equal(result.outcome, "done");
+  assert.match(result.message, /今日首次对话奖励已领取/);
+  assert.equal(posts, 0);
+});
+
+test("reports agent_turn_completed and reads the 200-credit grant back", async () => {
+  let homeReads = 0;
+  let eventBody;
+  const fetchImpl = async (url, init) => {
+    if (url === CROLI_OPS_EVENTS_URL) {
+      eventBody = JSON.parse(init.body);
+      return jsonResponse({
+        accepted: true,
+        duplicate: false,
+        claimableCount: 0,
+        autoGrantedCredits: 200,
+        pendingVerification: false,
+      });
+    }
+    assert.equal(url, CROLI_OPS_HOME_URL);
+    homeReads += 1;
+    return jsonResponse(
+      homeReads === 1
+        ? firstChatHome()
+        : firstChatHome(
+            firstChatTask({
+              status: "claimed",
+              progress: 1,
+              milestones: [{ index: 0, status: "claimed", credits: 200 }],
+            }),
+          ),
+    );
+  };
+
+  const result = await firstChatCroliAccount("first-chat-token", {
+    fetchImpl,
+    env: {},
+  });
+
+  assert.equal(result.outcome, "claimed");
+  assert.equal(result.credit, 200);
+  assert.match(result.message, /\+200 积分/);
+  assert.equal(homeReads, 2);
+  assert.equal(eventBody.eventKey, "agent_turn_completed");
+  assert.match(eventBody.eventId, /^[0-9a-f-]{36}$/i);
+  assert.deepEqual(eventBody.metadata, { source: "task_center" });
+});
+
+test("stops at pending verification when Croli has not granted the first-chat reward", async () => {
+  const fetchImpl = async (url) => {
+    if (url === CROLI_OPS_EVENTS_URL) {
+      return jsonResponse({
+        accepted: true,
+        autoGrantedCredits: 0,
+        pendingVerification: true,
+      });
+    }
+    return jsonResponse(firstChatHome());
+  };
+
+  const result = await firstChatCroliAccount("first-chat-token", {
+    fetchImpl,
+    env: {},
+  });
+
+  assert.equal(result.outcome, "pending");
+  assert.match(result.message, /验证首次对话奖励/);
+});
+
+test("does not report a 2xx first-chat event as claimed when the task stays open", async () => {
+  const fetchImpl = async (url) => {
+    if (url === CROLI_OPS_EVENTS_URL) {
+      return jsonResponse({
+        accepted: true,
+        autoGrantedCredits: 0,
+        pendingVerification: false,
+      });
+    }
+    return jsonResponse(firstChatHome());
+  };
+
+  const result = await firstChatCroliAccount("first-chat-token", {
+    fetchImpl,
+    env: {},
+  });
+
+  assert.equal(result.outcome, "failed");
+  assert.match(result.message, /还没有变成已领取/);
 });

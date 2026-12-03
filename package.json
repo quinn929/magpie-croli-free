@@ -1,7 +1,7 @@
 {
   "name": "magpie-croli-free",
-  "version": "0.5.0",
-  "description": "Croli 免费路由的 Magpie provider 插件：自动发现、网页登录多账号独立聊天、积分余额、每日签到。",
+  "version": "0.6.0",
+  "description": "Croli 免费路由的 Magpie provider 插件：自动发现、网页登录多账号独立聊天、积分余额、每日签到与首次对话奖励。",
   "type": "module",
   "main": "./index.mjs",
   "exports": "./index.mjs",
@@ -45,8 +45,8 @@
     "name": "Croli 免费路由 Croli Free",
     "icon": "https://raw.githubusercontent.com/quinn929/magpie-croli-free/main/croli-icon.svg",
     "summary": {
-      "zh": "自动发现 Croli 免费路由；网页登录复刻桌面端参数与 UA，自动复用/注册本机设备，多账号独立聊天、积分余额与每日签到（macOS / Windows）。",
-      "en": "Auto-discover Croli free routes; desktop-matching web sign-in, automatic device reuse/registration, per-account signed chat, credits and daily check-in (macOS / Windows)."
+      "zh": "自动发现 Croli 免费路由；网页登录复刻桌面端参数与 UA，自动复用/注册本机设备，多账号独立聊天、积分余额、每日签到与首次对话奖励（macOS / Windows）。",
+      "en": "Auto-discover Croli free routes; desktop-matching web sign-in, automatic device reuse/registration, per-account signed chat, credits, daily check-in and first-chat rewards (macOS / Windows)."
     },
     "maxConcurrency": 4
   },
