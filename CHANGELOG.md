@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.6.1 - 2026-12-07
+
+- Persist renewed Croli web tokens through Magpie's `client.auth.set` after a 401 in usage or a reward action. Magpie hands plugins a copy of `plugin-auth.json`; changing `auth.refresh` in memory alone lost Clerk's one-time rotated refresh token and the next read failed with `invalid_grant`.
+- Add “登录另一个 Croli 账号（隔离窗口）”: open the Croli consent page in a separate Chrome profile so each account has its own Clerk cookie session. Reusing the normal browser session makes one account replace the other and revokes the previous web authorization.
+- Keep the existing web sign-in method for the first account and document the difference.
+- Add tests for persisted token renewal and isolated browser profile launching.
+- Follow Croli 0.0.21's desktop User-Agent.
+- Drop stale local routes after a failed probe and fall back to the same account's cloud route instead of reusing an obsolete key.
+
 ## 0.6.0 - 2026-12-03
 
 - Add the per-account `daily-first-chat` reward: read the task center, report Croli's `agent_turn_completed` event with a fresh UUID, and read `autoGrantedCredits` plus the task state back.

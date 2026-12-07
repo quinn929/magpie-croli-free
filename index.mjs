@@ -27,6 +27,7 @@ import {
   firstChatCroliAccount,
 } from "./src/checkin.mjs";
 import { startCroliOAuth } from "./src/oauth.mjs";
+import { openIsolatedOAuthBrowser } from "./src/browser.mjs";
 
 const PROVIDER = "croli-free";
 const PROVIDER_NAME = "Croli 免费路由 Croli Free";
@@ -117,6 +118,7 @@ function creditWindows(credits) {
       balance: credits.balance,
       unit: "积分",
       display: `${credits.balance} 积分`,
+      aside: true,
     });
   }
   return windows;
@@ -226,6 +228,36 @@ export const CroliLocalPlugin = async (ctx = {}, options = {}) => {
     ...(signal ? { signal } : {}),
   });
 
+  // getAuth() 给插件的是副本，直接改 auth.refresh 不会写回 plugin-auth.json。
+  // Clerk 的 refresh_token 是一次性的：如果在 usage/action 里自己续期后只改内存，
+  // 下一次还会拿旧 token 去换，最终变成 invalid_grant。这里用 Magpie 的
+  // client.auth.set 真正落盘；落盘失败时 refreshCroliAccount 仍会把新会话写到
+  // 按 uid 隔离的恢复文件，下一次进程仍能继续续期。
+  const persistRefreshedAuth = async (auth, account) => {
+    if (!auth || typeof auth !== "object" || !account) return false;
+    const next = {
+      ...auth,
+      type: auth.type || "oauth",
+      ...(account.refreshToken ? { refresh: account.refreshToken } : {}),
+      ...(account.expiresAt > 0 ? { expires: account.expiresAt } : {}),
+      ...(account.accountId ? { accountId: account.accountId } : {}),
+      ...(account.uid ? { uid: account.uid } : {}),
+      metadata: {
+        ...(auth.metadata ?? {}),
+        ...(account.metadata ?? {}),
+      },
+    };
+    Object.assign(auth, next);
+    const client = ctx?.client;
+    if (!client?.auth?.set) return false;
+    try {
+      await client.auth.set({ path: { id: PROVIDER }, body: next });
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
   const runRewardForAuth = async ({
     auth,
     inFlight,
@@ -279,12 +311,7 @@ export const CroliLocalPlugin = async (ctx = {}, options = {}) => {
             };
           }
           account = refreshed;
-          if (auth && typeof auth === "object") {
-            auth.metadata = {
-              ...(auth.metadata ?? {}),
-              ...(refreshed.metadata ?? {}),
-            };
-          }
+          await persistRefreshedAuth(auth, refreshed);
           return await attempt();
         }
       } catch (error) {
@@ -411,8 +438,20 @@ export const CroliLocalPlugin = async (ctx = {}, options = {}) => {
 
     if (accountBound) {
       if (!fromAuth) return null;
-      rememberConnection(fromAuth, uid);
-      return fromAuth;
+      const live = await probeConnection(fromAuth, {
+        fetchImpl,
+        timeoutMs: 2500,
+      });
+      if (live) {
+        rememberConnection(live, uid);
+        return live;
+      }
+      if (cachedConnectionUid === uid) {
+        cachedConnection = null;
+        cachedConnectionUid = "";
+        cacheUntil = 0;
+      }
+      return null;
     }
 
     const resolved = await resolveConnection(
@@ -499,6 +538,64 @@ export const CroliLocalPlugin = async (ctx = {}, options = {}) => {
     return null;
   };
 
+  const webOAuthAuthorize = async ({ isolated = false } = {}) => {
+    const flow = await startCroliOAuth({ fetchImpl });
+    const browser = isolated
+      ? openIsolatedOAuthBrowser(flow.url, {
+          magpieConfigDir: options.magpieConfigDir,
+          env: options.env,
+          platform: options.platform,
+          spawn: options.spawn,
+        })
+      : { opened: false };
+    return {
+      url: flow.url,
+      instructions: isolated
+        ? browser.opened
+          ? "已打开一个隔离的 Chrome 窗口。请在这个窗口里登录要添加的 Croli 账号并点 Allow；它使用独立的浏览器会话，不会顶掉已有账号。完成后会自动回到 Magpie。"
+          : "没能自动打开隔离浏览器。请把下面链接复制到无痕/隐私窗口，登录要添加的 Croli 账号并点 Allow；不要用已经登录其他 Croli 账号的普通窗口，否则会顶掉那个账号。"
+        : "浏览器会打开 Croli 登录页。登录要添加的账号并点 Allow，完成后会自动回到 Magpie。已经登录了其他 Croli 账号时，请改用“登录另一个 Croli 账号（隔离窗口）”。",
+      method: "auto",
+      opened: browser.opened,
+      async callback(_code, context = {}) {
+        try {
+          const result = await flow.complete({
+            signal: context?.signal,
+          });
+          const label =
+            result.email ||
+            result.name ||
+            croliAccountLabel(result.uid);
+          const account = {
+            uid: result.uid,
+            accountId: label,
+            accessToken: result.accessToken,
+            refreshToken: result.refreshToken,
+            expiresAt: result.expiresAt,
+            metadata: {
+              croliUserId: result.uid,
+              croliAccessToken: result.accessToken,
+              ...(result.expiresAt
+                ? {
+                    croliExpiresAt: new Date(result.expiresAt).toISOString(),
+                  }
+                : {}),
+              ...(result.email ? { email: result.email } : {}),
+              ...(result.name ? { accountName: result.name } : {}),
+              accountLabel: label,
+              authSource: "oauth",
+            },
+          };
+          const connection = await connectionForOAuthAccount(account);
+          if (connection) rememberConnection(connection, account.uid);
+          return accountAuthSuccess(account, { connection });
+        } catch (error) {
+          return { type: "failed", error: oauthErrorText(error) };
+        }
+      },
+    };
+  };
+
   return {
     config(cfg) {
       cfg.provider ??= {};
@@ -548,54 +645,12 @@ export const CroliLocalPlugin = async (ctx = {}, options = {}) => {
         {
           type: "oauth",
           label: "登录 Croli 账号（网页授权）",
-          async authorize() {
-            const flow = await startCroliOAuth({ fetchImpl });
-            return {
-              url: flow.url,
-              instructions:
-                "浏览器会打开 Croli 登录页。登录要添加的账号并点 Allow，完成后会自动回到 Magpie。Magpie 会像 Croli 桌面端一样为这个账号注册/验证本机设备（优先复用桌面端设备，避免多占设备位），再建立独立签名聊天路由；不需要切换 Croli 当前登录账号。积分仍用这个账号自己的令牌查询。",
-              method: "auto",
-              opened: true,
-              async callback(_code, context = {}) {
-                try {
-                  const result = await flow.complete({
-                    signal: context?.signal,
-                  });
-                  const label =
-                    result.email ||
-                    result.name ||
-                    croliAccountLabel(result.uid);
-                  const account = {
-                    uid: result.uid,
-                    accountId: label,
-                    accessToken: result.accessToken,
-                    refreshToken: result.refreshToken,
-                    expiresAt: result.expiresAt,
-                    metadata: {
-                      croliUserId: result.uid,
-                      croliAccessToken: result.accessToken,
-                      ...(result.expiresAt
-                        ? {
-                            croliExpiresAt: new Date(
-                              result.expiresAt,
-                            ).toISOString(),
-                          }
-                        : {}),
-                      ...(result.email ? { email: result.email } : {}),
-                      ...(result.name ? { accountName: result.name } : {}),
-                      accountLabel: label,
-                      authSource: "oauth",
-                    },
-                  };
-                  const connection = await connectionForOAuthAccount(account);
-                  if (connection) rememberConnection(connection, account.uid);
-                  return accountAuthSuccess(account, { connection });
-                } catch (error) {
-                  return { type: "failed", error: oauthErrorText(error) };
-                }
-              },
-            };
-          },
+          authorize: () => webOAuthAuthorize({ isolated: false }),
+        },
+        {
+          type: "oauth",
+          label: "登录另一个 Croli 账号（隔离窗口）",
+          authorize: () => webOAuthAuthorize({ isolated: true }),
         },
         {
           type: "oauth",
@@ -679,23 +734,34 @@ export const CroliLocalPlugin = async (ctx = {}, options = {}) => {
           }
         }
         if (!connection && !account) return undefined;
+        const accountBound = Boolean(auth?.metadata?.croliUserId);
+        const metadata = {
+          ...(auth?.metadata ?? {}),
+          ...(account?.metadata ?? {}),
+          ...(connection
+            ? { baseURL: connection.baseURL, source: connection.source }
+            : {}),
+        };
+        if (!connection && accountBound) {
+          delete metadata.baseURL;
+          delete metadata.baseUrl;
+          delete metadata.source;
+        }
         const expiresAt =
           account?.expiresAt > 0
             ? account.expiresAt
             : Date.now() + 365 * 24 * 60 * 60 * 1000;
         return {
-          ...(connection ? { access: connection.apiKey } : {}),
+          ...(connection
+            ? { access: connection.apiKey }
+            : accountBound
+              ? { access: "" }
+              : {}),
           refresh: account?.refreshToken || auth?.refresh || "",
           expires: expiresAt,
           ...(account?.accountId ? { accountId: account.accountId } : {}),
           ...(account?.uid ? { uid: account.uid } : {}),
-          metadata: {
-            ...(auth?.metadata ?? {}),
-            ...(connection
-              ? { baseURL: connection.baseURL, source: connection.source }
-              : {}),
-            ...(account?.metadata ?? {}),
-          },
+          metadata,
         };
       },
       async loader(getAuth) {
@@ -725,6 +791,9 @@ export const CroliLocalPlugin = async (ctx = {}, options = {}) => {
                 }
                 return response;
               } catch (error) {
+                cachedConnection = null;
+                cachedConnectionUid = "";
+                cacheUntil = 0;
                 try {
                   const cloud = await cloudForAuth(auth);
                   return await cloudFetch(
@@ -733,8 +802,20 @@ export const CroliLocalPlugin = async (ctx = {}, options = {}) => {
                     cloud,
                     cloudFetchOptions(auth),
                   );
-                } catch {
-                  throw error;
+                } catch (cloudError) {
+                  if (
+                    cloudError?.status === 401 ||
+                    cloudError?.status === 403
+                  ) {
+                    throw cloudError;
+                  }
+                  const routeError = new Error(
+                    `Croli 本地路由连接失败（${String(error?.message ?? error)}），云端路由也不可用：${String(cloudError?.message ?? cloudError)}`,
+                  );
+                  routeError.code =
+                    cloudError?.code ?? "CROLI_ROUTE_UNAVAILABLE";
+                  routeError.cause = error;
+                  throw routeError;
                 }
               }
             },
@@ -820,12 +901,7 @@ export const CroliLocalPlugin = async (ctx = {}, options = {}) => {
           }
           if (!refreshed?.accessToken) throw signedOut(error);
           account = refreshed;
-          if (auth && typeof auth === "object") {
-            auth.metadata = {
-              ...(auth.metadata ?? {}),
-              ...(refreshed.metadata ?? {}),
-            };
-          }
+          await persistRefreshedAuth(auth, refreshed);
           try {
             return await fetchCredits(account.accessToken, { fetchImpl });
           } catch (again) {

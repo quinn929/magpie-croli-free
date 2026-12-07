@@ -194,6 +194,10 @@ export function accountAuthSuccess(account, options = {}) {
   if (connection) {
     metadata.baseURL = connection.baseURL;
     metadata.source = connection.source;
+  } else {
+    delete metadata.baseURL;
+    delete metadata.baseUrl;
+    delete metadata.source;
   }
 
   return {

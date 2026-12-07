@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -14,6 +15,8 @@ export const CROLI_CREDITS_BALANCE_URL =
 // 没有该字段时的兜底，和 Croli 官方插件使用的公开客户端一致。
 export const DEFAULT_CLERK_CLIENT_ID = "znV4SkcUsY1AektQ";
 const REFRESH_WINDOW_MS = 6 * 60 * 60 * 1000;
+const RECOVERY_DIR_NAME = "croli-sessions";
+const refreshLocks = new Map();
 
 function secret(value) {
   const text = String(value ?? "").trim();
@@ -72,6 +75,87 @@ export function croliAuthFiles(options = {}) {
   if (options.authFile) return [options.authFile];
   if (env.CROLI_AUTH_FILE) return [env.CROLI_AUTH_FILE];
   return croliAuthDirs(options).map((dir) => path.join(dir, "auth.json"));
+}
+
+function recoveryCacheDir(options = {}) {
+  if (options.cacheDir) return options.cacheDir;
+  if (options.magpieConfigDir) {
+    return path.join(options.magpieConfigDir, RECOVERY_DIR_NAME);
+  }
+  if (options.croliDataDir) {
+    return path.join(options.croliDataDir, `.magpie-${RECOVERY_DIR_NAME}`);
+  }
+  const env = options.env ?? process.env;
+  const home = env.HOME || env.USERPROFILE || os.homedir();
+  const cacheHome = env.XDG_CACHE_HOME || path.join(home, ".cache");
+  return path.join(cacheHome, "magpie");
+}
+
+function recoveryFile(uid, options = {}) {
+  const id = crypto
+    .createHash("sha256")
+    .update(String(uid ?? ""))
+    .digest("hex")
+    .slice(0, 12);
+  return path.join(recoveryCacheDir(options), `croli-session__${id}.json`);
+}
+
+export function recoverySessionFile(uid, options = {}) {
+  return recoveryFile(uid, options);
+}
+
+function readRecoverySession(uid, options = {}) {
+  if (!uid) return null;
+  try {
+    const data = JSON.parse(fs.readFileSync(recoveryFile(uid, options), "utf8"));
+    if (!data || data.userId !== uid) return null;
+    const accessToken = secret(data.access_token);
+    if (!accessToken || jwtSub(accessToken) !== uid) return null;
+    return {
+      accessToken,
+      refreshToken: secret(data.refresh_token),
+      expiresAt:
+        Number(data.expires_at) > 0
+          ? Number(data.expires_at) * 1000
+          : jwtExpiresAt(accessToken),
+    };
+  } catch {
+    return null;
+  }
+}
+
+function persistRecoverySession(uid, options, update) {
+  if (!uid || !update?.accessToken || jwtSub(update.accessToken) !== uid) {
+    return false;
+  }
+  const file = recoveryFile(uid, options);
+  const temp = `${file}.magpie-${process.pid}-${crypto.randomUUID()}.tmp`;
+  try {
+    fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+    fs.writeFileSync(
+      temp,
+      JSON.stringify(
+        {
+          userId: uid,
+          access_token: update.accessToken,
+          refresh_token: update.refreshToken || "",
+          expires_at: Math.floor(Number(update.expiresAt) / 1000),
+        },
+        null,
+        2,
+      ),
+      { mode: 0o600, flag: "wx" },
+    );
+    fs.renameSync(temp, file);
+    return true;
+  } catch {
+    try {
+      fs.rmSync(temp, { force: true });
+    } catch {
+      void 0;
+    }
+    return false;
+  }
 }
 
 export function readCroliAuthDocument(options = {}) {
@@ -169,7 +253,9 @@ export async function fetchCroliUserInfo(accessToken, options = {}) {
     signal: AbortSignal.timeout(options.timeoutMs ?? 5000),
   });
   if (!response.ok) {
-    throw new Error(`Croli 账户资料接口 HTTP ${response.status}`);
+    const error = new Error(`Croli 账户资料接口 HTTP ${response.status}`);
+    error.status = response.status;
+    throw error;
   }
   const data = await response.json();
   if (!data || typeof data !== "object" || Array.isArray(data)) {
@@ -216,46 +302,6 @@ export async function fetchCredits(accessToken, options = {}) {
         }
       : null;
   return { balance, trial };
-}
-
-function persistAuthDocument(file, document, update) {
-  if (!file) return false;
-  let current;
-  try {
-    current = JSON.parse(fs.readFileSync(file, "utf8"));
-  } catch {
-    return false;
-  }
-  const currentSub = jwtSub(current?.access_token);
-  const nextSub = jwtSub(update.accessToken);
-  if (!currentSub || !nextSub || currentSub !== nextSub) return false;
-
-  const temp = `${file}.magpie-${process.pid}-${Date.now()}.tmp`;
-  try {
-    fs.writeFileSync(
-      temp,
-      JSON.stringify(
-        {
-          ...document,
-          access_token: update.accessToken,
-          refresh_token: update.refreshToken || document.refresh_token,
-          expires_at: Math.floor(update.expiresAt / 1000),
-        },
-        null,
-        2,
-      ),
-      { mode: 0o600 },
-    );
-    fs.renameSync(temp, file);
-    return true;
-  } catch {
-    try {
-      fs.rmSync(temp, { force: true });
-    } catch {
-      void 0;
-    }
-    return false;
-  }
 }
 
 async function exchangeRefreshToken(refreshToken, accessToken, options = {}) {
@@ -343,87 +389,8 @@ export async function resolveCroliAccount(options = {}) {
   return account;
 }
 
-/**
- * Magpie auth.refresh 的账户部分：优先复用官方客户端刚续过的 token，
- * 否则用 refresh_token 换新会话；只在 auth.json 仍属于同一账号时写回。
- */
-export async function refreshCroliAccount(auth, options = {}) {
-  const now = options.now ?? Date.now();
-  const existing = accountFromAuth(auth);
-  if (!existing?.uid) return null;
-
-  const found = readCroliAuthDocument(options);
-  const desktop =
-    found && jwtSub(found.document.access_token) === existing.uid
-      ? accountFromDocument(found.document)
-      : null;
-
-  // 官方客户端可能已经先续过。它的 access token 更新且未过期时直接采用，
-  // 不再消耗一次性的 refresh_token。
-  if (
-    desktop?.accessToken &&
-    desktop.accessToken !== existing.accessToken &&
-    desktop.expiresAt > now + 60_000
-  ) {
-    try {
-      const info = await fetchCroliUserInfo(desktop.accessToken, options);
-      return withProfile(desktop, info);
-    } catch {
-      return desktop;
-    }
-  }
-
-  // 还有 6 小时以上有效期时不主动轮换，避免 Magpie 提前调用 refresh 造成抖动。
-  if (existing.expiresAt > now + REFRESH_WINDOW_MS) {
-    try {
-      const info = await fetchCroliUserInfo(existing.accessToken, options);
-      return withProfile(existing, info);
-    } catch {
-      return existing;
-    }
-  }
-
-  const preferredRefresh =
-    desktop?.refreshToken && desktop.refreshToken !== existing.refreshToken
-      ? desktop.refreshToken
-      : existing.refreshToken;
-  if (!preferredRefresh) {
-    throw new Error("Croli 登录态没有 refresh token，请重新登录这个账号");
-  }
-
-  let renewed;
-  try {
-    renewed = await exchangeRefreshToken(
-      preferredRefresh,
-      existing.accessToken,
-      { ...options, now },
-    );
-  } catch (error) {
-    // 官方客户端刚轮换过时，旧 refresh token 会 invalid_grant；改用文件里的新值重试一次。
-    if (
-      error?.code === "invalid_grant" &&
-      desktop?.refreshToken &&
-      desktop.refreshToken !== preferredRefresh
-    ) {
-      renewed = await exchangeRefreshToken(
-        desktop.refreshToken,
-        existing.accessToken,
-        { ...options, now },
-      );
-    } else {
-      throw error;
-    }
-  }
-
-  if (jwtSub(renewed.accessToken) !== existing.uid) {
-    throw new Error("Croli 续期返回了其他账号的登录态");
-  }
-
-  if (found && desktop) {
-    persistAuthDocument(found.file, found.document, renewed);
-  }
-
-  let account = {
+function refreshedAccount(existing, renewed) {
+  return {
     ...existing,
     accessToken: renewed.accessToken,
     refreshToken: renewed.refreshToken,
@@ -434,6 +401,109 @@ export async function refreshCroliAccount(auth, options = {}) {
       croliExpiresAt: new Date(renewed.expiresAt).toISOString(),
     },
   };
+}
+
+async function refreshCroliAccountUnlocked(auth, options = {}) {
+  const now = options.now ?? Date.now();
+  const existing = accountFromAuth(auth);
+  if (!existing?.uid) return null;
+
+  const recovered = readRecoverySession(existing.uid, options);
+  let current = existing;
+  if (
+    recovered &&
+    recovered.accessToken !== current.accessToken &&
+    recovered.expiresAt > now + 60_000
+  ) {
+    current = {
+      ...current,
+      accessToken: recovered.accessToken,
+      refreshToken: recovered.refreshToken || current.refreshToken,
+      expiresAt: recovered.expiresAt,
+      metadata: {
+        ...current.metadata,
+        croliAccessToken: recovered.accessToken,
+        croliExpiresAt: new Date(recovered.expiresAt).toISOString(),
+      },
+    };
+  }
+
+  const found = readCroliAuthDocument(options);
+  const desktop =
+    found && jwtSub(found.document.access_token) === current.uid
+      ? accountFromDocument(found.document)
+      : null;
+
+  // 官方客户端可能已经先续过。它的 access token 更新且未过期时直接采用，
+  // 不再消耗一次性的 refresh_token。
+  if (
+    desktop?.accessToken &&
+    desktop.accessToken !== current.accessToken &&
+    desktop.expiresAt > now + 60_000
+  ) {
+    try {
+      const info = await fetchCroliUserInfo(desktop.accessToken, options);
+      const account = withProfile(desktop, info);
+      persistRecoverySession(current.uid, options, account);
+      return account;
+    } catch {
+      return desktop;
+    }
+  }
+
+  // 还有 6 小时以上有效期时不主动轮换，避免 Magpie 提前调用 refresh 造成抖动。
+  // 但用户信息接口返回 401/403 时必须继续走 refresh，不能把已吊销的 token
+  // 当成“还没过期”直接返回。
+  if (!options.force && current.expiresAt > now + REFRESH_WINDOW_MS) {
+    try {
+      const info = await fetchCroliUserInfo(current.accessToken, options);
+      return withProfile(current, info);
+    } catch (error) {
+      if (error?.status !== 401 && error?.status !== 403) return current;
+    }
+  }
+
+  const candidates = [
+    recovered?.accessToken === current.accessToken
+      ? recovered.refreshToken
+      : "",
+    current.refreshToken,
+    recovered?.refreshToken,
+    desktop?.refreshToken,
+  ].filter((value, index, all) => value && all.indexOf(value) === index);
+  if (candidates.length === 0) {
+    throw new Error("Croli 登录态没有 refresh token，请重新登录这个账号");
+  }
+
+  let renewed = null;
+  let lastError = null;
+  for (const refreshToken of candidates) {
+    try {
+      renewed = await exchangeRefreshToken(
+        refreshToken,
+        current.accessToken,
+        { ...options, now },
+      );
+      break;
+    } catch (error) {
+      lastError = error;
+      if (error?.code !== "invalid_grant") throw error;
+    }
+  }
+  if (!renewed) {
+    if (lastError) {
+      lastError.signIn = "expired";
+      throw lastError;
+    }
+    throw new Error("Croli 登录态续期失败，请重新登录这个账号");
+  }
+
+  if (jwtSub(renewed.accessToken) !== current.uid) {
+    throw new Error("Croli 续期返回了其他账号的登录态");
+  }
+
+  let account = refreshedAccount(current, renewed);
+  persistRecoverySession(current.uid, options, account);
   try {
     const info = await fetchCroliUserInfo(account.accessToken, options);
     account = withProfile(account, info);
@@ -441,5 +511,24 @@ export async function refreshCroliAccount(auth, options = {}) {
     // 资料接口失败不影响续期。
   }
   return account;
+}
+
+/**
+ * Magpie auth.refresh 的账户部分：优先复用按 uid 隔离的恢复文件，其次才读
+ * 官方客户端 auth.json。刷新得到的新 refresh_token 只写插件自己的恢复文件，
+ * 绝不写回共享的 Croli/auth.json，避免平台切号时互相覆盖。
+ */
+export async function refreshCroliAccount(auth, options = {}) {
+  const uid = accountFromAuth(auth)?.uid;
+  if (!uid) return null;
+  const running = refreshLocks.get(uid);
+  if (running) return running;
+  const task = refreshCroliAccountUnlocked(auth, options);
+  refreshLocks.set(uid, task);
+  try {
+    return await task;
+  } finally {
+    if (refreshLocks.get(uid) === task) refreshLocks.delete(uid);
+  }
 }
 

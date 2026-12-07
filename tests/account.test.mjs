@@ -11,6 +11,7 @@ import {
   decodeJwtPayload,
   fetchCredits,
   readCroliAuthDocument,
+  recoverySessionFile,
   refreshCroliAccount,
   resolveCroliAccount,
 } from "../src/account.mjs";
@@ -181,8 +182,82 @@ test("refreshes an expired account token and keeps the same uid", async () => {
   assert.equal(refreshed.accessToken, newToken);
   assert.equal(refreshed.refreshToken, "refresh-new");
 
-  const persisted = readCroliAuthDocument({ croliDataDir: croli, env: {} });
-  assert.equal(persisted.document.access_token, newToken);
-  assert.equal(persisted.document.refresh_token, "refresh-new");
+  const desktop = readCroliAuthDocument({ croliDataDir: croli, env: {} });
+  assert.equal(desktop.document.access_token, oldToken);
+  assert.equal(desktop.document.refresh_token, "refresh-old");
+
+  const recovery = JSON.parse(
+    fs.readFileSync(recoverySessionFile(uid, { croliDataDir: croli }), "utf8"),
+  );
+  assert.equal(recovery.userId, uid);
+  assert.equal(recovery.access_token, newToken);
+  assert.equal(recovery.refresh_token, "refresh-new");
+});
+
+test("refreshes a revoked token even when it has more than six hours left", async () => {
+  const croli = tempCroli();
+  const uid = "user_revoked_but_not_expired";
+  const oldToken = accountToken(uid, Math.floor(Date.now() / 1000) + 12 * 3600);
+  const newToken = accountToken(uid, Math.floor(Date.now() / 1000) + 3600);
+  writeCroliAuth(croli, oldToken, "refresh-old");
+  let exchanges = 0;
+
+  const refreshed = await refreshCroliAccount(
+    {
+      uid,
+      refresh: "refresh-old",
+      metadata: {
+        croliUserId: uid,
+        croliAccessToken: oldToken,
+        croliExpiresAt: new Date(
+          (Math.floor(Date.now() / 1000) + 12 * 3600) * 1000,
+        ).toISOString(),
+      },
+    },
+    {
+      croliDataDir: croli,
+      env: {},
+      fetchImpl: async (url, init = {}) => {
+        if (String(url) === CROLI_USERINFO_URL) {
+          if (init.headers.authorization === `Bearer ${oldToken}`) {
+            return {
+              ok: false,
+              status: 401,
+              async json() {
+                return { error: "unauthenticated" };
+              },
+            };
+          }
+          assert.equal(init.headers.authorization, `Bearer ${newToken}`);
+          return {
+            ok: true,
+            status: 200,
+            async json() {
+              return { sub: uid, email: "revoked@example.test" };
+            },
+          };
+        }
+        assert.equal(String(url), CROLI_TOKEN_URL);
+        exchanges += 1;
+        const body = new URLSearchParams(init.body);
+        assert.equal(body.get("refresh_token"), "refresh-old");
+        return {
+          ok: true,
+          status: 200,
+          async json() {
+            return {
+              access_token: newToken,
+              refresh_token: "refresh-new",
+              expires_in: 3600,
+            };
+          },
+        };
+      },
+    },
+  );
+
+  assert.equal(exchanges, 1);
+  assert.equal(refreshed.accessToken, newToken);
+  assert.equal(refreshed.refreshToken, "refresh-new");
 });
 

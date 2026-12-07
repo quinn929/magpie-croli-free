@@ -228,7 +228,7 @@ test("a web-only account chats through its own cloud signature route", async () 
   assert.equal(chatHeaders.get("authorization"), `Bearer ${loader.apiKey}`);
   assert.match(
     chatHeaders.get("user-agent"),
-    /^Mozilla\/5\.0 .*Croli\/0\.0\.20/,
+    /^Mozilla\/5\.0 .*Croli\/0\.0\.21/,
   );
   assert.equal(chatHeaders.get("accept"), null);
   assert.equal(chatHeaders.get("x-croli-device-id"), device.deviceId);
@@ -476,6 +476,7 @@ test("usage reports the Croli credit balance from the saved account JWT", async 
   assert.equal(usage.windows[0].amount, 250);
   assert.equal(usage.windows[1].balance, 4900);
   assert.equal(usage.windows[1].display, "4900 积分");
+  assert.equal(usage.windows[1].aside, true);
   assert.equal("used" in usage.windows[1], false);
   assert.equal("amount" in usage.windows[1], false);
   assert.equal("limit" in usage.windows[1], false);
@@ -588,16 +589,119 @@ test("a signed-out web sign-in asks for authorization again", async () => {
   assert.doesNotMatch(usage.error, /HTTP 401/);
 });
 
+test("usage persists a rotated web refresh token through client.auth.set", async () => {
+  const dirs = tempDirs();
+  const sub = "user_oauth_renewed";
+  const oldToken = accountToken(sub);
+  const newToken = accountToken(sub, Math.floor(Date.now() / 1000) + 7200);
+  const seen = [];
+  const saved = [];
+  const fetchImpl = async (url, init) => {
+    const text = String(url);
+    const authorization = String(init?.headers?.authorization ?? "");
+    seen.push(`${text} ${authorization}`);
+
+    if (text === "https://clerk.croli.net/oauth/token") {
+      return {
+        ok: true,
+        status: 200,
+        async json() {
+          return {
+            access_token: newToken,
+            refresh_token: "refresh-rotated",
+            expires_in: 7200,
+          };
+        },
+      };
+    }
+    if (text === "https://clerk.croli.net/oauth/userinfo") {
+      if (authorization === `Bearer ${oldToken}`) {
+        return { ok: false, status: 401, async json() { return {}; } };
+      }
+      return {
+        ok: true,
+        status: 200,
+        async json() {
+          return { sub, email: "renewed@example.test" };
+        },
+      };
+    }
+    assert.match(text, /\/credits\/v1\/account\/balance$/);
+    if (authorization === `Bearer ${oldToken}`) {
+      return { ok: false, status: 401, async json() { return {}; } };
+    }
+    assert.equal(authorization, `Bearer ${newToken}`);
+    return {
+      ok: true,
+      status: 200,
+      async json() {
+        return { balance: 3210 };
+      },
+    };
+  };
+  const plugin = await CroliLocalPlugin(
+    {
+      client: {
+        auth: {
+          async set(value) {
+            saved.push(value);
+            return { data: true };
+          },
+        },
+      },
+    },
+    {
+      env: {},
+      magpieConfigDir: dirs.magpie,
+      croliDataDir: dirs.croli,
+      fetchImpl,
+    },
+  );
+  const auth = {
+    access: "",
+    refresh: "refresh-old",
+    expires: Date.now() + 3600_000,
+    uid: sub,
+    metadata: {
+      croliUserId: sub,
+      croliAccessToken: oldToken,
+      croliExpiresAt: new Date(Date.now() + 3600_000).toISOString(),
+      authSource: "oauth",
+    },
+  };
+
+  const usage = await plugin.auth.usage(async () => auth);
+
+  assert.equal(usage.balance, "3210 积分");
+  assert.equal(auth.refresh, "refresh-rotated");
+  assert.equal(auth.metadata.croliAccessToken, newToken);
+  assert.equal(saved.length, 1);
+  assert.equal(saved[0].path.id, "croli-free");
+  assert.equal(saved[0].body.type, "oauth");
+  assert.equal(saved[0].body.refresh, "refresh-rotated");
+  assert.equal(saved[0].body.uid, sub);
+  assert.equal(saved[0].body.metadata.croliAccessToken, newToken);
+  assert.equal(saved[0].body.metadata.email, "renewed@example.test");
+  assert.equal(
+    seen.filter((line) => line.includes("/credits/v1/account/balance")).length,
+    2,
+  );
+});
+
 test("an account-bound auth never borrows another account's discovered route", async () => {
   const dirs = tempDirs([
     { id: "current-account", name: "CroliLocal", chat: BASE, key: KEY },
   ]);
+  const probes = [];
   const plugin = await CroliLocalPlugin({}, {
     env: {},
     magpieConfigDir: dirs.magpie,
     croliDataDir: dirs.croli,
-    fetchImpl: async () => {
-      throw new Error("loader must not probe or discover another route");
+    fetchImpl: async (url) => {
+      probes.push(String(url));
+      const error = new Error("connect ECONNREFUSED 127.0.0.1:19999");
+      error.code = "ECONNREFUSED";
+      throw error;
     },
   });
   const oldAccount = {
@@ -609,13 +713,13 @@ test("an account-bound auth never borrows another account's discovered route", a
     },
   };
 
-  const loader = await plugin.auth.loader(async () => oldAccount);
-
-  assert.equal(
-    loader.baseURL,
-    "http://127.0.0.1:19999/r/old-account/v1",
+  await assert.rejects(
+    () => plugin.auth.loader(async () => oldAccount),
+    (error) => error.code === "CROLI_NO_LOCAL_ROUTE",
   );
-  assert.equal(loader.apiKey, "old-route-key-123456");
+  assert.deepEqual(probes, [
+    "http://127.0.0.1:19999/r/old-account/v1/models",
+  ]);
 });
 
 test("a stale local route falls back to the same account's cloud route", async () => {
@@ -654,7 +758,7 @@ test("a stale local route falls back to the same account's cloud route", async (
   };
 
   const loader = await plugin.auth.loader(async () => auth);
-  assert.equal(loader.baseURL, BASE);
+  assert.equal(loader.baseURL, "https://ds.croli.net/v1");
 
   const response = await loader.fetch(`${BASE}/chat/completions`, {
     method: "POST",
@@ -664,6 +768,52 @@ test("a stale local route falls back to the same account's cloud route", async (
 
   assert.equal(response.status, 200);
   assert.equal(chatURL, "https://ds.croli.net/v1/chat/completions");
+});
+
+test("refresh drops a stale local route and its obsolete key", async () => {
+  const dirs = tempDirs();
+  const sub = "user_stale_refresh";
+  const token = accountToken(sub, Math.floor(Date.now() / 1000) + 12 * 3600);
+  const plugin = await CroliLocalPlugin({}, {
+    env: {},
+    magpieConfigDir: dirs.magpie,
+    croliDataDir: dirs.croli,
+    fetchImpl: async (url) => {
+      if (String(url).endsWith("/models")) {
+        const error = new Error("connect ECONNREFUSED 127.0.0.1:18616");
+        error.code = "ECONNREFUSED";
+        throw error;
+      }
+      assert.match(String(url), /oauth\/userinfo$/);
+      return {
+        ok: true,
+        status: 200,
+        async json() {
+          return { sub, email: "stale-refresh@example.test" };
+        },
+      };
+    },
+  });
+  const auth = {
+    access: KEY,
+    refresh: "refresh-stale",
+    uid: sub,
+    metadata: {
+      baseURL: BASE,
+      source: "magpie-auth",
+      croliUserId: sub,
+      croliAccessToken: token,
+      croliExpiresAt: new Date(Date.now() + 12 * 3600_000).toISOString(),
+      authSource: "oauth",
+    },
+  };
+
+  const refreshed = await plugin.auth.refresh(auth);
+
+  assert.equal(refreshed.access, "");
+  assert.equal(refreshed.metadata.baseURL, undefined);
+  assert.equal(refreshed.metadata.source, undefined);
+  assert.equal(refreshed.metadata.croliUserId, sub);
 });
 
 test("checkin claims the daily task and exposes a manual card action", async () => {

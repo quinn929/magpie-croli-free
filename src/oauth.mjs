@@ -15,7 +15,7 @@ import { croliUserAgent } from "./ua.mjs";
 const CALLBACK_HOST = "127.0.0.1";
 const CALLBACK_PATH = "/callback";
 const DEFAULT_TIMEOUT_MS = 10 * 60 * 1000;
-// Croli 桌面端 0.0.20 的授权 URL 使用 profile email offline_access；
+// Croli 桌面端 0.0.21 的授权 URL 使用 profile email offline_access；
 // 不额外加 openid，保持和桌面端同一组参数。
 const OAUTH_SCOPE = "profile email offline_access";
 
