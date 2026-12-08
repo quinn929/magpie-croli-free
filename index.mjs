@@ -10,6 +10,7 @@ import {
   fetchCredits,
   refreshCroliAccount,
   resolveCroliAccount,
+  tokenFingerprint,
 } from "./src/account.mjs";
 import {
   probeConnection,
@@ -22,6 +23,7 @@ import {
   createCloudConnection,
   CroliCloudError,
 } from "./src/cloud.mjs";
+import { fetchDesktopCreditsForUid } from "./src/desktop.mjs";
 import {
   checkinCroliAccount,
   firstChatCroliAccount,
@@ -191,8 +193,10 @@ export const CroliLocalPlugin = async (ctx = {}, options = {}) => {
   const creditCache = new Map();
   const checkinInFlight = new Map();
   const firstChatInFlight = new Map();
+  const freeQuotaInFlight = new Map();
   const cardActions = ctx?.magpie?.cardActions === true;
   const autoFirstChat = () => option("auto_first_chat", true);
+  const freeTrialOnly = () => option("free_trial_only", true);
 
   const discoveryOptions = (auth, extraConnections = []) => ({
     auth,
@@ -209,6 +213,15 @@ export const CroliLocalPlugin = async (ctx = {}, options = {}) => {
     env: options.env,
     croliDataDir: options.croliDataDir,
     magpieConfigDir: options.magpieConfigDir,
+  });
+
+  const desktopOptions = () => ({
+    fetchImpl,
+    desktopApis: options.desktopApis,
+    exec: options.exec,
+    platform: options.platform,
+    procDir: options.procDir,
+    timeoutMs: 5000,
   });
 
   const cloudOptions = () => ({
@@ -256,6 +269,138 @@ export const CroliLocalPlugin = async (ctx = {}, options = {}) => {
     } catch {
       return false;
     }
+  };
+
+  const freeQuotaError = (message) => {
+    const error = new Error(
+      `只使用每日免费额度的保护已拦截本次请求：${message}。` +
+        "如果确实要使用积分余额，请在 Magpie 的插件选项里关闭“只使用每日免费额度”。",
+    );
+    error.code = "CROLI_FREE_QUOTA_EXHAUSTED";
+    error.status = 429;
+    return error;
+  };
+
+  const readCreditsForAuth = async (auth) => {
+    let account = accountFromAuth(auth);
+    if (!account?.accessToken) {
+      const error = new Error(
+        "这个账号没有保存 Croli 网页登录令牌，无法查询免费额度",
+      );
+      error.code = "CROLI_NO_ACCOUNT_TOKEN";
+      throw error;
+    }
+
+    const signedOut = (cause) => {
+      const webSignIn = account.metadata?.authSource === "oauth";
+      const error = new Error(
+        webSignIn
+          ? "该账号的网页授权已失效，积分暂时查不到；聊天仍可使用。请重新用“登录 Croli 账号（网页授权）”授权。"
+          : "该账号已退出 Croli 登录，积分暂时查不到；聊天仍可使用。在 Croli 切回该账号后会自动恢复。",
+      );
+      error.signedOut = true;
+      error.cause = cause;
+      return error;
+    };
+
+    const read = () => fetchCredits(account.accessToken, { fetchImpl });
+    const readDesktop = async () => {
+      try {
+        return await fetchDesktopCreditsForUid(
+          account.uid,
+          desktopOptions(),
+        );
+      } catch {
+        return null;
+      }
+    };
+
+    try {
+      return { account, credits: await read() };
+    } catch (error) {
+      const status = Number(error?.status);
+      if (status !== 401 && status !== 403) throw error;
+
+      // 官方桌面端正在登录同一个 uid 时，直接让它代查额度。这样即使
+      // OAuth refresh token 被 Croli 轮换或吊销，当前桌面账号仍能继续用。
+      const desktopCredits = await readDesktop();
+      if (desktopCredits) {
+        return { account, credits: desktopCredits };
+      }
+
+      // 账号退出登录后 Croli 会吊销 refresh token，续期只会再拿到一次 401。
+      if (!account.refreshToken) throw signedOut(error);
+      let refreshed;
+      try {
+        refreshed = await refreshCroliAccount(auth, accountOptions());
+      } catch (refreshError) {
+        const refreshStatus = Number(refreshError?.status);
+        if (
+          refreshStatus === 400 ||
+          refreshStatus === 401 ||
+          refreshStatus === 403
+        ) {
+          const desktopFallback = await readDesktop();
+          if (desktopFallback) {
+            return { account, credits: desktopFallback };
+          }
+          throw signedOut(refreshError);
+        }
+        throw error;
+      }
+      if (!refreshed?.accessToken) throw signedOut(error);
+      account = refreshed;
+      await persistRefreshedAuth(auth, refreshed);
+      try {
+        return { account, credits: await read() };
+      } catch (again) {
+        if (again?.status === 401 || again?.status === 403) {
+          throw signedOut(again);
+        }
+        throw again;
+      }
+    }
+  };
+
+  const ensureFreeQuota = async (auth) => {
+    if (!freeTrialOnly()) return;
+    const account = accountFromAuth(auth);
+    if (!account?.accessToken) {
+      throw freeQuotaError(
+        "这个账号没有保存 Croli 网页登录令牌，无法确认免费额度",
+      );
+    }
+
+    const uid = account.uid || "unknown";
+    const running = freeQuotaInFlight.get(uid);
+    if (running) return running;
+
+    const task = (async () => {
+      try {
+        const loaded = await readCreditsForAuth(auth);
+        const trial = loaded.credits?.trial;
+        const remaining = Number(trial?.remaining);
+        if (!trial || !Number.isFinite(remaining) || remaining <= 0) {
+          throw freeQuotaError(
+            "该账号今天没有可用的免费额度，或免费额度已经用完",
+          );
+        }
+      } catch (error) {
+        if (error?.code === "CROLI_FREE_QUOTA_EXHAUSTED") throw error;
+        const wrapped = freeQuotaError(
+          `无法确认该账号的免费额度：${String(error?.message ?? error)}`,
+        );
+        wrapped.cause = error;
+        throw wrapped;
+      } finally {
+        if (freeQuotaInFlight.get(uid) === task) {
+          freeQuotaInFlight.delete(uid);
+        }
+      }
+    })();
+
+    freeQuotaInFlight.set(uid, task);
+    return task;
   };
 
   const runRewardForAuth = async ({
@@ -626,6 +771,14 @@ export const CroliLocalPlugin = async (ctx = {}, options = {}) => {
           default: true,
           placement: "top",
         },
+        {
+          key: "free_trial_only",
+          label: "只使用每日免费额度",
+          description:
+            "每次聊天前检查当前账号的今日免费额度；额度为 0、账号没有免费额度或查询失败时直接拒绝，不消耗积分余额。",
+          default: true,
+          placement: "top",
+        },
       ],
       methods: [
         {
@@ -772,6 +925,7 @@ export const CroliLocalPlugin = async (ctx = {}, options = {}) => {
             baseURL: connection.baseURL,
             apiKey: connection.apiKey,
             async fetch(input, init) {
+              await ensureFreeQuota(auth);
               try {
                 const response = await fetchImpl(input, init);
                 if (response.status === 401 || response.status === 403) {
@@ -834,6 +988,7 @@ export const CroliLocalPlugin = async (ctx = {}, options = {}) => {
           baseURL: cloud.baseURL,
           apiKey: cloud.apiKey,
           async fetch(input, init) {
+            await ensureFreeQuota(auth);
             let current = cloud;
             try {
               current = await cloudForAuth(auth);
@@ -857,63 +1012,20 @@ export const CroliLocalPlugin = async (ctx = {}, options = {}) => {
         }
 
         const key = account.uid;
+        const fingerprint = tokenFingerprint(account.accessToken);
         const cached = creditCache.get(key);
-        if (cached && cached.until > Date.now()) {
+        if (
+          cached &&
+          cached.fingerprint === fingerprint &&
+          cached.until > Date.now()
+        ) {
           return cached.value;
         }
 
-        const signedOut = (cause) => {
-          const webSignIn = account.metadata?.authSource === "oauth";
-          const error = new Error(
-            webSignIn
-              ? "该账号的网页授权已失效，积分暂时查不到；聊天仍可使用。请重新用“登录 Croli 账号（网页授权）”授权。"
-              : "该账号已退出 Croli 登录，积分暂时查不到；聊天仍可使用。在 Croli 切回该账号后会自动恢复。",
-          );
-          error.signedOut = true;
-          error.cause = cause;
-          return error;
-        };
-
-        const readCredits = async () => {
-          let error;
-          try {
-            return await fetchCredits(account.accessToken, { fetchImpl });
-          } catch (caught) {
-            error = caught;
-          }
-          const status = Number(error?.status);
-          if (status !== 401 && status !== 403) throw error;
-          // 账号退出登录后 Croli 会吊销 refresh token，续期只会再拿到一次 401。
-          if (!account.refreshToken) throw signedOut(error);
-          let refreshed;
-          try {
-            refreshed = await refreshCroliAccount(auth, accountOptions());
-          } catch (refreshError) {
-            const refreshStatus = Number(refreshError?.status);
-            if (
-              refreshStatus === 400 ||
-              refreshStatus === 401 ||
-              refreshStatus === 403
-            ) {
-              throw signedOut(refreshError);
-            }
-            throw error;
-          }
-          if (!refreshed?.accessToken) throw signedOut(error);
-          account = refreshed;
-          await persistRefreshedAuth(auth, refreshed);
-          try {
-            return await fetchCredits(account.accessToken, { fetchImpl });
-          } catch (again) {
-            if (again?.status === 401 || again?.status === 403) {
-              throw signedOut(again);
-            }
-            throw again;
-          }
-        };
-
         try {
-          const credits = await readCredits();
+          const loaded = await readCreditsForAuth(auth);
+          account = loaded.account;
+          const credits = loaded.credits;
           const value = {
             plan: "Croli",
             balance: `${credits.balance} 积分`,
@@ -927,7 +1039,11 @@ export const CroliLocalPlugin = async (ctx = {}, options = {}) => {
                 }
               : {}),
           };
-          creditCache.set(key, { until: Date.now() + 30000, value });
+          creditCache.set(key, {
+            fingerprint,
+            until: Date.now() + 30000,
+            value,
+          });
           return value;
         } catch (error) {
           if (error?.signedOut) {
@@ -937,7 +1053,11 @@ export const CroliLocalPlugin = async (ctx = {}, options = {}) => {
               windows: [],
               error: String(error.message),
             };
-            creditCache.set(key, { until: Date.now() + 60_000, value });
+            creditCache.set(key, {
+              fingerprint,
+              until: Date.now() + 60_000,
+              value,
+            });
             return value;
           }
           return {

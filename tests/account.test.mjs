@@ -15,6 +15,7 @@ import {
   refreshCroliAccount,
   resolveCroliAccount,
 } from "../src/account.mjs";
+import { setTimeout as delay } from "node:timers/promises";
 
 function makeJwt(payload) {
   const header = Buffer.from(JSON.stringify({ alg: "none", typ: "JWT" })).toString(
@@ -259,5 +260,129 @@ test("refreshes a revoked token even when it has more than six hours left", asyn
   assert.equal(exchanges, 1);
   assert.equal(refreshed.accessToken, newToken);
   assert.equal(refreshed.refreshToken, "refresh-new");
+});
+
+test("refreshes one shared account only once across concurrent plugin instances", async () => {
+  const croli = tempCroli();
+  const cache = path.join(croli, "cache");
+  const uid = "user_shared_refresh";
+  const oldToken = accountToken(uid, Math.floor(Date.now() / 1000) + 3600);
+  const newToken = accountToken(uid, Math.floor(Date.now() / 1000) + 7200);
+  let exchanges = 0;
+  const fetchImpl = async (url) => {
+    if (String(url) === CROLI_TOKEN_URL) {
+      exchanges += 1;
+      await delay(80);
+      return {
+        ok: true,
+        status: 200,
+        async json() {
+          return {
+            access_token: newToken,
+            refresh_token: "refresh-new",
+            expires_in: 7200,
+          };
+        },
+      };
+    }
+    assert.equal(String(url), CROLI_USERINFO_URL);
+    return {
+      ok: true,
+      status: 200,
+      async json() {
+        return { sub: uid, email: "shared@example.test" };
+      },
+    };
+  };
+  const auth = {
+    uid,
+    refresh: "refresh-old",
+    metadata: {
+      croliUserId: uid,
+      croliAccessToken: oldToken,
+      croliExpiresAt: new Date(
+        (Math.floor(Date.now() / 1000) + 3600) * 1000,
+      ).toISOString(),
+    },
+  };
+  const options = {
+    croliDataDir: croli,
+    cacheDir: cache,
+    env: {},
+    fetchImpl,
+  };
+  const first = await import(`../src/account.mjs?lock=first-${Date.now()}`);
+  const second = await import(`../src/account.mjs?lock=second-${Date.now()}`);
+
+  const [a, b] = await Promise.all([
+    first.refreshCroliAccount(auth, options),
+    second.refreshCroliAccount(auth, options),
+  ]);
+
+  assert.equal(exchanges, 1);
+  assert.equal(a.accessToken, newToken);
+  assert.equal(b.accessToken, newToken);
+  assert.equal(a.refreshToken, "refresh-new");
+  assert.equal(b.refreshToken, "refresh-new");
+});
+
+test("uses a refresh winner's recovery even when this process sees invalid_grant", async () => {
+  const croli = tempCroli();
+  const cache = path.join(croli, "cache");
+  const uid = "user_refresh_winner";
+  const oldToken = accountToken(uid, Math.floor(Date.now() / 1000) + 3600);
+  const newToken = accountToken(uid, Math.floor(Date.now() / 1000) + 7200);
+  const recovery = recoverySessionFile(uid, { cacheDir: cache });
+  const fetchImpl = async (url) => {
+    if (String(url) === CROLI_TOKEN_URL) {
+      fs.mkdirSync(path.dirname(recovery), { recursive: true });
+      fs.writeFileSync(
+        recovery,
+        JSON.stringify({
+          userId: uid,
+          access_token: newToken,
+          refresh_token: "refresh-winner",
+          expires_at: Math.floor((Date.now() + 7200_000) / 1000),
+          refreshed_at: new Date().toISOString(),
+        }),
+      );
+      return {
+        ok: false,
+        status: 400,
+        async json() {
+          return { error: "invalid_grant" };
+        },
+      };
+    }
+    assert.equal(String(url), CROLI_USERINFO_URL);
+    return {
+      ok: true,
+      status: 200,
+      async json() {
+        return { sub: uid, email: "winner@example.test" };
+      },
+    };
+  };
+  const auth = {
+    uid,
+    refresh: "refresh-old",
+    metadata: {
+      croliUserId: uid,
+      croliAccessToken: oldToken,
+      croliExpiresAt: new Date(
+        (Math.floor(Date.now() / 1000) + 3600) * 1000,
+      ).toISOString(),
+    },
+  };
+
+  const refreshed = await refreshCroliAccount(auth, {
+    croliDataDir: croli,
+    cacheDir: cache,
+    env: {},
+    fetchImpl,
+  });
+
+  assert.equal(refreshed.accessToken, newToken);
+  assert.equal(refreshed.refreshToken, "refresh-winner");
 });
 

@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.6.2 - 2026-12-07
+
+- Add the `free_trial_only` plugin option, on by default: before each chat request, read the current account's today free allowance and refuse the request locally when it is exhausted, missing, or unreadable. This prevents Croli from falling back to the paid credit balance.
+- Use one in-flight allowance read per Croli account so concurrent requests share the check, while sequential chats are checked again.
+- Keep the switch opt-out for users who explicitly want to spend their credit balance; expose the reason and the option in the returned error.
+- Add tests for exhausted allowance, an account with balance but no free allowance, an available allowance, and turning the guard off.
+- Serialize Croli token renewal across Magpie's app host and CLI processes with a per-uid lock file, and re-read the newest rotated session when another process wins the refresh race. This prevents one-time Clerk refresh tokens from producing a false “web authorization expired” state.
+- When the Croli desktop app is signed in to the same uid, read credits through its loopback desktop API and keep the account usable even if the separate web OAuth grant was revoked.
+- Key the usage cache by token fingerprint so a newly reauthorized account is visible immediately instead of showing the previous signed-out error for a minute.
+
 ## 0.6.1 - 2026-12-07
 
 - Persist renewed Croli web tokens through Magpie's `client.auth.set` after a 401 in usage or a reward action. Magpie hands plugins a copy of `plugin-auth.json`; changing `auth.refresh` in memory alone lost Clerk's one-time rotated refresh token and the next read failed with `invalid_grant`.

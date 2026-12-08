@@ -64,6 +64,27 @@ function cloudOKResponse() {
   });
 }
 
+function creditsOKResponse({ balance = 4900, remaining = 1750 } = {}) {
+  return new Response(
+    JSON.stringify({
+      balance,
+      trial: {
+        active: true,
+        dailyLimitCredits: 2000,
+        usedCredits: 2000 - remaining,
+        remainingCredits: remaining,
+        nextResetAt: "2026-12-08T00:00:00.000Z",
+        endsAt: "2026-12-15T00:00:00.000Z",
+      },
+    }),
+    { status: 200, headers: { "content-type": "application/json" } },
+  );
+}
+
+function isCreditsRequest(url) {
+  return String(url).includes("/credits/v1/account/balance");
+}
+
 function fakeFetch() {
   return async (url, init) => {
     assert.match(String(url), /\/models$/);
@@ -132,6 +153,235 @@ test("loader uses a verified local auth connection", async () => {
   assert.equal(loader.apiKey, KEY);
 });
 
+test("free-trial-only blocks a chat when today's allowance is exhausted", async () => {
+  const dirs = tempDirs();
+  const sub = "user_free_quota_exhausted";
+  const token = accountToken(sub);
+  let chats = 0;
+  const plugin = await CroliLocalPlugin({}, {
+    env: {},
+    magpieConfigDir: dirs.magpie,
+    croliDataDir: dirs.croli,
+    processCandidates: [],
+    fetchImpl: async (url) => {
+      const address = String(url);
+      if (address.endsWith("/models")) {
+        return new Response(
+          JSON.stringify({ data: [{ id: "gpt-6.1-sol" }] }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (isCreditsRequest(address)) {
+        return creditsOKResponse({ balance: 983, remaining: 0 });
+      }
+      if (address.endsWith("/chat/completions")) {
+        chats += 1;
+        return cloudOKResponse();
+      }
+      throw new Error(`unexpected request: ${address}`);
+    },
+  });
+  const auth = {
+    access: KEY,
+    uid: sub,
+    metadata: {
+      baseURL: BASE,
+      croliUserId: sub,
+      croliAccessToken: token,
+      croliExpiresAt: new Date(Date.now() + 3600_000).toISOString(),
+    },
+  };
+
+  const loader = await plugin.auth.loader(async () => auth);
+  await assert.rejects(
+    () =>
+      loader.fetch(`${BASE}/chat/completions`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: '{"model":"gpt-6.1-sol"}',
+      }),
+    (error) => {
+      assert.equal(error.code, "CROLI_FREE_QUOTA_EXHAUSTED");
+      assert.equal(error.status, 429);
+      assert.match(error.message, /免费额度/);
+      return true;
+    },
+  );
+  assert.equal(chats, 0);
+});
+
+test("free-trial-only blocks an account with a balance but no daily allowance", async () => {
+  const dirs = tempDirs();
+  const sub = "user_free_quota_missing";
+  const token = accountToken(sub);
+  let chats = 0;
+  const plugin = await CroliLocalPlugin({}, {
+    env: {},
+    magpieConfigDir: dirs.magpie,
+    croliDataDir: dirs.croli,
+    processCandidates: [],
+    fetchImpl: async (url) => {
+      const address = String(url);
+      if (address.endsWith("/models")) {
+        return new Response(
+          JSON.stringify({ data: [{ id: "gpt-6.1-sol" }] }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (isCreditsRequest(address)) {
+        return new Response(
+          JSON.stringify({ balance: 5000, trial: null }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (address.endsWith("/chat/completions")) {
+        chats += 1;
+        return cloudOKResponse();
+      }
+      throw new Error(`unexpected request: ${address}`);
+    },
+  });
+  const auth = {
+    access: KEY,
+    uid: sub,
+    metadata: {
+      baseURL: BASE,
+      croliUserId: sub,
+      croliAccessToken: token,
+      croliExpiresAt: new Date(Date.now() + 3600_000).toISOString(),
+    },
+  };
+
+  const loader = await plugin.auth.loader(async () => auth);
+  await assert.rejects(
+    () =>
+      loader.fetch(`${BASE}/chat/completions`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: '{"model":"gpt-6.1-sol"}',
+      }),
+    (error) => {
+      assert.equal(error.code, "CROLI_FREE_QUOTA_EXHAUSTED");
+      assert.equal(error.status, 429);
+      assert.match(error.message, /免费额度/);
+      return true;
+    },
+  );
+  assert.equal(chats, 0);
+});
+
+test("free-trial-only lets a chat through while the daily allowance remains", async () => {
+  const dirs = tempDirs();
+  const sub = "user_free_quota_available";
+  const token = accountToken(sub);
+  let chats = 0;
+  const plugin = await CroliLocalPlugin({}, {
+    env: {},
+    magpieConfigDir: dirs.magpie,
+    croliDataDir: dirs.croli,
+    processCandidates: [],
+    fetchImpl: async (url) => {
+      const address = String(url);
+      if (address.endsWith("/models")) {
+        return new Response(
+          JSON.stringify({ data: [{ id: "gpt-6.1-sol" }] }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (isCreditsRequest(address)) {
+        return creditsOKResponse({ balance: 5000, remaining: 100 });
+      }
+      if (address.endsWith("/chat/completions")) {
+        chats += 1;
+        return cloudOKResponse();
+      }
+      throw new Error(`unexpected request: ${address}`);
+    },
+  });
+  const auth = {
+    access: KEY,
+    uid: sub,
+    metadata: {
+      baseURL: BASE,
+      croliUserId: sub,
+      croliAccessToken: token,
+      croliExpiresAt: new Date(Date.now() + 3600_000).toISOString(),
+    },
+  };
+
+  const loader = await plugin.auth.loader(async () => auth);
+  const response = await loader.fetch(`${BASE}/chat/completions`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: '{"model":"gpt-6.1-sol"}',
+  });
+
+  assert.equal(response.status, 200);
+  assert.equal(chats, 1);
+});
+
+test("turning free-trial-only off allows an account to spend its credits", async () => {
+  const dirs = tempDirs();
+  const sub = "user_free_quota_off";
+  const token = accountToken(sub);
+  let chats = 0;
+  const plugin = await CroliLocalPlugin(
+    {
+      magpie: {
+        option(_provider, key) {
+          return key === "free_trial_only" ? false : undefined;
+        },
+      },
+    },
+    {
+      env: {},
+      magpieConfigDir: dirs.magpie,
+      croliDataDir: dirs.croli,
+      processCandidates: [],
+      fetchImpl: async (url) => {
+        const address = String(url);
+        if (address.endsWith("/models")) {
+          return new Response(
+            JSON.stringify({ data: [{ id: "gpt-6.1-sol" }] }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+        if (isCreditsRequest(address)) {
+          return new Response(
+            JSON.stringify({ balance: 5000, trial: null }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+        if (address.endsWith("/chat/completions")) {
+          chats += 1;
+          return cloudOKResponse();
+        }
+        throw new Error(`unexpected request: ${address}`);
+      },
+    },
+  );
+  const auth = {
+    access: KEY,
+    uid: sub,
+    metadata: {
+      baseURL: BASE,
+      croliUserId: sub,
+      croliAccessToken: token,
+      croliExpiresAt: new Date(Date.now() + 3600_000).toISOString(),
+    },
+  };
+
+  const loader = await plugin.auth.loader(async () => auth);
+  const response = await loader.fetch(`${BASE}/chat/completions`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: '{"model":"gpt-6.1-sol"}',
+  });
+
+  assert.equal(response.status, 200);
+  assert.equal(chats, 1);
+});
+
 test("models read the live catalog and hide Luna by default", async () => {
   const dirs = tempDirs();
   const plugin = await CroliLocalPlugin({}, {
@@ -181,7 +431,8 @@ test("a web-only account chats through its own cloud signature route", async () 
       chatHeaders = new Headers(init.headers);
       return cloudOKResponse();
     },
-    fetchImpl: async () => {
+    fetchImpl: async (url) => {
+      if (isCreditsRequest(url)) return creditsOKResponse();
       throw new Error("a web-only account must not be probed");
     },
   });
@@ -282,7 +533,8 @@ test("a web-only account without a desktop key registers its own chat device", a
       }
       throw new Error(`unexpected device API request: ${url}`);
     },
-    fetchImpl: async () => {
+    fetchImpl: async (url) => {
+      if (isCreditsRequest(url)) return creditsOKResponse();
       throw new Error("a web-only account must not be probed");
     },
   });
@@ -589,6 +841,119 @@ test("a signed-out web sign-in asks for authorization again", async () => {
   assert.doesNotMatch(usage.error, /HTTP 401/);
 });
 
+test("a re-signed account is not hidden by the previous signed-out cache", async () => {
+  const dirs = tempDirs();
+  const sub = "user_oauth_returned";
+  const oldToken = accountToken(sub);
+  const newToken = accountToken(sub, Math.floor(Date.now() / 1000) + 7200);
+  const fetchImpl = async (url, init = {}) => {
+    const text = String(url);
+    const authorization = String(init?.headers?.authorization ?? "");
+    if (text.includes("/oauth/token")) {
+      return {
+        ok: false,
+        status: 401,
+        async json() {
+          return { error: "invalid_grant" };
+        },
+      };
+    }
+    assert.match(text, /\/credits\/v1\/account\/balance$/);
+    if (authorization === `Bearer ${oldToken}`) {
+      return { ok: false, status: 401, async json() { return {}; } };
+    }
+    assert.equal(authorization, `Bearer ${newToken}`);
+    return creditsOKResponse({ balance: 3210, remaining: 900 });
+  };
+  const plugin = await CroliLocalPlugin({}, {
+    env: {},
+    magpieConfigDir: dirs.magpie,
+    croliDataDir: dirs.croli,
+    fetchImpl,
+  });
+  const auth = {
+    access: "",
+    refresh: "refresh-returned",
+    uid: sub,
+    metadata: {
+      croliUserId: sub,
+      croliAccessToken: oldToken,
+      croliExpiresAt: new Date(Date.now() + 3600_000).toISOString(),
+      authSource: "oauth",
+    },
+  };
+
+  const signedOut = await plugin.auth.usage(async () => auth);
+  assert.match(signedOut.error, /网页授权已失效/);
+
+  auth.metadata.croliAccessToken = newToken;
+  auth.metadata.croliExpiresAt = new Date(
+    Date.now() + 7200_000,
+  ).toISOString();
+  const returned = await plugin.auth.usage(async () => auth);
+
+  assert.equal(returned.balance, "3210 积分");
+  assert.equal(returned.error, undefined);
+});
+
+test("uses the matching Croli desktop account when the web token is revoked", async () => {
+  const dirs = tempDirs();
+  const sub = "user_desktop_same_account";
+  const token = accountToken(sub);
+  const fetchImpl = async (url) => {
+    const text = String(url);
+    if (text.endsWith("/api/desktop_auth_status")) {
+      return {
+        ok: true,
+        status: 200,
+        async json() {
+          return { configured: true, account: { sub } };
+        },
+      };
+    }
+    if (text.endsWith("/api/credits_get_balance")) {
+      return creditsOKResponse({ balance: 2100, remaining: 800 });
+    }
+    if (text.includes("/oauth/token")) {
+      return {
+        ok: false,
+        status: 400,
+        async json() {
+          return { error: "invalid_grant" };
+        },
+      };
+    }
+    assert.match(text, /\/credits\/v1\/account\/balance$/);
+    return { ok: false, status: 401, async json() { return {}; } };
+  };
+  const plugin = await CroliLocalPlugin({}, {
+    env: {},
+    magpieConfigDir: dirs.magpie,
+    croliDataDir: dirs.croli,
+    desktopApis: [
+      { baseURL: "http://127.0.0.1:18616", token: "desktop-token-1234" },
+    ],
+    fetchImpl,
+  });
+  const auth = {
+    access: "",
+    refresh: "refresh-desktop-fallback",
+    uid: sub,
+    metadata: {
+      croliUserId: sub,
+      croliAccessToken: token,
+      croliExpiresAt: new Date(Date.now() + 3600_000).toISOString(),
+      authSource: "oauth",
+    },
+  };
+
+  const usage = await plugin.auth.usage(async () => auth);
+
+  assert.equal(usage.balance, "2100 积分");
+  assert.equal(usage.error, undefined);
+  assert.equal(usage.windows[0].name, "今日免费额度");
+});
+
 test("usage persists a rotated web refresh token through client.auth.set", async () => {
   const dirs = tempDirs();
   const sub = "user_oauth_renewed";
@@ -740,7 +1105,8 @@ test("a stale local route falls back to the same account's cloud route", async (
       chatURL = String(url);
       return cloudOKResponse();
     },
-    fetchImpl: async () => {
+    fetchImpl: async (url) => {
+      if (isCreditsRequest(url)) return creditsOKResponse();
       const error = new Error("connect ECONNREFUSED 127.0.0.1:18616");
       error.code = "ECONNREFUSED";
       throw error;

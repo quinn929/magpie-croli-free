@@ -16,6 +16,9 @@ export const CROLI_CREDITS_BALANCE_URL =
 export const DEFAULT_CLERK_CLIENT_ID = "znV4SkcUsY1AektQ";
 const REFRESH_WINDOW_MS = 6 * 60 * 60 * 1000;
 const RECOVERY_DIR_NAME = "croli-sessions";
+const REFRESH_LOCK_TIMEOUT_MS = 30_000;
+const REFRESH_LOCK_STALE_MS = 45_000;
+const REFRESH_LOCK_RETRY_MS = 50;
 const refreshLocks = new Map();
 
 function secret(value) {
@@ -40,6 +43,18 @@ export function jwtSub(token) {
 export function jwtExpiresAt(token) {
   const exp = Number(decodeJwtPayload(token)?.exp);
   return Number.isFinite(exp) && exp > 0 ? exp * 1000 : 0;
+}
+
+export function jwtIssuedAt(token) {
+  const iat = Number(decodeJwtPayload(token)?.iat);
+  return Number.isFinite(iat) && iat > 0 ? iat * 1000 : 0;
+}
+
+export function tokenFingerprint(token) {
+  const value = secret(token);
+  return value
+    ? crypto.createHash("sha256").update(value).digest("hex").slice(0, 16)
+    : "";
 }
 
 export function croliAccountLabel(uid, fallback = "") {
@@ -104,13 +119,116 @@ export function recoverySessionFile(uid, options = {}) {
   return recoveryFile(uid, options);
 }
 
+function refreshLockFile(uid, options = {}) {
+  return `${recoveryFile(uid, options)}.refresh-lock`;
+}
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function readJson(file) {
+  try {
+    return JSON.parse(fs.readFileSync(file, "utf8"));
+  } catch {
+    return null;
+  }
+}
+
+function removeStaleRefreshLock(file, staleMs, now) {
+  try {
+    const stat = fs.statSync(file);
+    const age = now() - stat.mtimeMs;
+    if (age <= staleMs) return false;
+    fs.rmSync(file, { force: true });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Clerk rotates refresh tokens. Magpie's app host and `magpie quota` run in
+ * different processes, so an in-memory lock is not enough: both can consume the
+ * same one-time refresh token. The second request then reports the account as
+ * signed out even though the first process already saved a valid replacement.
+ */
+async function withRefreshFileLock(uid, options, task) {
+  const file = refreshLockFile(uid, options);
+  const timeoutMs =
+    Number(options.refreshLockTimeoutMs) > 0
+      ? Number(options.refreshLockTimeoutMs)
+      : REFRESH_LOCK_TIMEOUT_MS;
+  const staleMs =
+    Number(options.refreshLockStaleMs) > 0
+      ? Number(options.refreshLockStaleMs)
+      : REFRESH_LOCK_STALE_MS;
+  const now = () => (options.clock ? options.clock() : Date.now());
+  const owner = crypto.randomUUID();
+  const deadline = now() + timeoutMs;
+
+  try {
+    fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+  } catch {
+    // The recovery write below will surface a useful failure if this is fatal.
+  }
+
+  let acquired = false;
+  while (!acquired) {
+    try {
+      const fd = fs.openSync(file, "wx", 0o600);
+      try {
+        fs.writeFileSync(
+          fd,
+          JSON.stringify({
+            owner,
+            pid: process.pid,
+            startedAt: new Date(now()).toISOString(),
+          }),
+        );
+      } finally {
+        fs.closeSync(fd);
+      }
+      acquired = true;
+      break;
+    } catch (error) {
+      if (error?.code !== "EEXIST") throw error;
+      removeStaleRefreshLock(file, staleMs, now);
+      if (now() >= deadline) {
+        const busy = new Error(
+          "另一个 Magpie 进程正在续期这个 Croli 账号，请稍后重试",
+        );
+        busy.code = "CROLI_REFRESH_BUSY";
+        busy.retryable = true;
+        throw busy;
+      }
+      await sleep(REFRESH_LOCK_RETRY_MS);
+    }
+  }
+
+  try {
+    return await task();
+  } finally {
+    try {
+      const current = readJson(file);
+      if (!current || current.owner === owner) {
+        fs.rmSync(file, { force: true });
+      }
+    } catch {
+      // A stale-lock sweep or process exit already removed it.
+    }
+  }
+}
+
 function readRecoverySession(uid, options = {}) {
   if (!uid) return null;
   try {
-    const data = JSON.parse(fs.readFileSync(recoveryFile(uid, options), "utf8"));
+    const file = recoveryFile(uid, options);
+    const data = JSON.parse(fs.readFileSync(file, "utf8"));
     if (!data || data.userId !== uid) return null;
     const accessToken = secret(data.access_token);
     if (!accessToken || jwtSub(accessToken) !== uid) return null;
+    const stat = fs.statSync(file);
     return {
       accessToken,
       refreshToken: secret(data.refresh_token),
@@ -118,6 +236,11 @@ function readRecoverySession(uid, options = {}) {
         Number(data.expires_at) > 0
           ? Number(data.expires_at) * 1000
           : jwtExpiresAt(accessToken),
+      issuedAt: jwtIssuedAt(accessToken),
+      refreshedAt:
+        Date.parse(data.refreshed_at || "") ||
+        Number(data.refreshed_at) * 1000 ||
+        stat.mtimeMs,
     };
   } catch {
     return null;
@@ -130,6 +253,7 @@ function persistRecoverySession(uid, options, update) {
   }
   const file = recoveryFile(uid, options);
   const temp = `${file}.magpie-${process.pid}-${crypto.randomUUID()}.tmp`;
+  const now = Number(options.now) > 0 ? Number(options.now) : Date.now();
   try {
     fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
     fs.writeFileSync(
@@ -140,6 +264,7 @@ function persistRecoverySession(uid, options, update) {
           access_token: update.accessToken,
           refresh_token: update.refreshToken || "",
           expires_at: Math.floor(Number(update.expiresAt) / 1000),
+          refreshed_at: new Date(now).toISOString(),
         },
         null,
         2,
@@ -187,6 +312,7 @@ function accountFromDocument(document) {
     accessToken,
     refreshToken: secret(document?.refresh_token),
     expiresAt,
+    issuedAt: jwtIssuedAt(accessToken),
     metadata: {
       croliUserId: uid,
       croliAccessToken: accessToken,
@@ -212,6 +338,7 @@ export function accountFromAuth(auth) {
     accessToken,
     refreshToken: secret(auth?.refresh),
     expiresAt,
+    issuedAt: jwtIssuedAt(accessToken),
     metadata,
   };
 }
@@ -395,10 +522,47 @@ function refreshedAccount(existing, renewed) {
     accessToken: renewed.accessToken,
     refreshToken: renewed.refreshToken,
     expiresAt: renewed.expiresAt,
+    issuedAt: jwtIssuedAt(renewed.accessToken),
     metadata: {
       ...existing.metadata,
       croliAccessToken: renewed.accessToken,
       croliExpiresAt: new Date(renewed.expiresAt).toISOString(),
+    },
+  };
+}
+
+function newerAccountSession(candidate, current) {
+  if (!candidate?.accessToken || candidate.accessToken === current.accessToken) {
+    return false;
+  }
+  const candidateIssuedAt =
+    candidate.issuedAt || jwtIssuedAt(candidate.accessToken);
+  const currentIssuedAt =
+    current.issuedAt || jwtIssuedAt(current.accessToken);
+  if (
+    candidateIssuedAt &&
+    currentIssuedAt &&
+    candidateIssuedAt !== currentIssuedAt
+  ) {
+    return candidateIssuedAt > currentIssuedAt;
+  }
+  if (candidate.expiresAt && current.expiresAt) {
+    return candidate.expiresAt > current.expiresAt;
+  }
+  return Number(candidate.refreshedAt) > Number(current.refreshedAt);
+}
+
+function adoptRecoveredSession(existing, recovered) {
+  return {
+    ...existing,
+    accessToken: recovered.accessToken,
+    refreshToken: recovered.refreshToken || existing.refreshToken,
+    expiresAt: recovered.expiresAt,
+    issuedAt: recovered.issuedAt || jwtIssuedAt(recovered.accessToken),
+    metadata: {
+      ...existing.metadata,
+      croliAccessToken: recovered.accessToken,
+      croliExpiresAt: new Date(recovered.expiresAt).toISOString(),
     },
   };
 }
@@ -410,22 +574,25 @@ async function refreshCroliAccountUnlocked(auth, options = {}) {
 
   const recovered = readRecoverySession(existing.uid, options);
   let current = existing;
+  let recoveredIsNewer = false;
   if (
     recovered &&
-    recovered.accessToken !== current.accessToken &&
-    recovered.expiresAt > now + 60_000
+    recovered.accessToken === current.accessToken &&
+    recovered.refreshToken &&
+    recovered.refreshToken !== current.refreshToken
   ) {
     current = {
       ...current,
-      accessToken: recovered.accessToken,
-      refreshToken: recovered.refreshToken || current.refreshToken,
-      expiresAt: recovered.expiresAt,
-      metadata: {
-        ...current.metadata,
-        croliAccessToken: recovered.accessToken,
-        croliExpiresAt: new Date(recovered.expiresAt).toISOString(),
-      },
+      refreshToken: recovered.refreshToken,
     };
+  }
+  if (
+    recovered &&
+    newerAccountSession(recovered, current) &&
+    recovered.expiresAt > now + 60_000
+  ) {
+    current = adoptRecoveredSession(current, recovered);
+    recoveredIsNewer = true;
   }
 
   const found = readCroliAuthDocument(options);
@@ -448,6 +615,17 @@ async function refreshCroliAccountUnlocked(auth, options = {}) {
       return account;
     } catch {
       return desktop;
+    }
+  }
+
+  // A concurrent Magpie process already rotated the token. Do not rotate it a
+  // second time just because the replacement has less than six hours left.
+  if (recoveredIsNewer) {
+    try {
+      const info = await fetchCroliUserInfo(current.accessToken, options);
+      return withProfile(current, info);
+    } catch (error) {
+      if (error?.status !== 401 && error?.status !== 403) return current;
     }
   }
 
@@ -491,6 +669,39 @@ async function refreshCroliAccountUnlocked(auth, options = {}) {
     }
   }
   if (!renewed) {
+    // Another process may have won the refresh race after we started, or the
+    // official client may have signed in again. Its replacement is persisted
+    // before this failure, so prefer that session instead of reporting the
+    // whole account as signed out.
+    const latestRecovery = readRecoverySession(current.uid, options);
+    if (
+      latestRecovery &&
+      latestRecovery.expiresAt > now + 60_000 &&
+      newerAccountSession(latestRecovery, current)
+    ) {
+      const account = adoptRecoveredSession(current, latestRecovery);
+      try {
+        const info = await fetchCroliUserInfo(account.accessToken, options);
+        return withProfile(account, info);
+      } catch {
+        return account;
+      }
+    }
+
+    const latestFound = readCroliAuthDocument(options);
+    const latestDesktop =
+      latestFound && jwtSub(latestFound.document.access_token) === current.uid
+        ? accountFromDocument(latestFound.document)
+        : null;
+    if (
+      latestDesktop?.accessToken &&
+      latestDesktop.expiresAt > now + 60_000 &&
+      newerAccountSession(latestDesktop, current)
+    ) {
+      persistRecoverySession(current.uid, options, latestDesktop);
+      return latestDesktop;
+    }
+
     if (lastError) {
       lastError.signIn = "expired";
       throw lastError;
@@ -523,7 +734,9 @@ export async function refreshCroliAccount(auth, options = {}) {
   if (!uid) return null;
   const running = refreshLocks.get(uid);
   if (running) return running;
-  const task = refreshCroliAccountUnlocked(auth, options);
+  const task = withRefreshFileLock(uid, options, () =>
+    refreshCroliAccountUnlocked(auth, options),
+  );
   refreshLocks.set(uid, task);
   try {
     return await task;
