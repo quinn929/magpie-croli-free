@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.6.3 - 2026-12-09
+
+- Release to validate the npm Trusted Publisher OIDC connection. No functional changes.
+
 ## 0.6.2 - 2026-12-07
 
 - Add the `free_trial_only` plugin option, on by default: before each chat request, read the current account's today free allowance and refuse the request locally when it is exhausted, missing, or unreadable. This prevents Croli from falling back to the paid credit balance.

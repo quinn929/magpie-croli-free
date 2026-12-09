@@ -1,6 +1,6 @@
 {
   "name": "magpie-croli-free",
-  "version": "0.6.2",
+  "version": "0.6.3",
   "description": "Croli 免费路由的 Magpie provider 插件：自动发现、网页登录多账号独立聊天、只使用每日免费额度、积分余额、每日签到与首次对话奖励。",
   "type": "module",
   "main": "./index.mjs",
