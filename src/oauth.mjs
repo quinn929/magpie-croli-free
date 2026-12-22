@@ -31,13 +31,24 @@ function text(value) {
   return typeof value === "string" ? value.trim() : "";
 }
 
+function escapeHtml(value) {
+  return String(value ?? "")
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#39;");
+}
+
 function html(title, message) {
+  const safeTitle = escapeHtml(title);
+  const safeMessage = escapeHtml(message);
   return `<!doctype html>
 <html lang="zh-CN">
-<head><meta charset="utf-8"><title>${title}</title></head>
+<head><meta charset="utf-8"><title>${safeTitle}</title></head>
 <body style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; padding: 48px;">
-<h2>${title}</h2>
-<p>${message}</p>
+<h2>${safeTitle}</h2>
+<p>${safeMessage}</p>
 </body>
 </html>`;
 }
@@ -194,15 +205,15 @@ export async function startCroliOAuth(options = {}) {
 
     let title;
     let message;
-    if (error) {
+    if (!stateOk) {
+      title = "Croli 授权校验失败";
+      message = "回调地址里的 state 不匹配。请回到 Magpie 重新发起登录。";
+    } else if (error) {
       title = "Croli 授权未完成";
       message =
         error === "access_denied"
           ? "你取消了授权，可以关闭此页回到 Magpie。"
           : `Croli 返回了错误：${error}。可以关闭此页回到 Magpie 重试。`;
-    } else if (!stateOk) {
-      title = "Croli 授权校验失败";
-      message = "回调地址里的 state 不匹配。请回到 Magpie 重新发起登录。";
     } else if (!code) {
       title = "Croli 授权未完成";
       message = "回调里没有授权码。请回到 Magpie 重试。";
@@ -217,7 +228,9 @@ export async function startCroliOAuth(options = {}) {
     });
     response.end(html(title, message));
 
-    if (error) {
+    if (!stateOk) {
+      settle(rejectCode, new CroliOAuthError("Croli 授权回调的 state 不匹配"));
+    } else if (error) {
       settle(
         rejectCode,
         new CroliOAuthError(
@@ -225,8 +238,6 @@ export async function startCroliOAuth(options = {}) {
           { code: error },
         ),
       );
-    } else if (!stateOk) {
-      settle(rejectCode, new CroliOAuthError("Croli 授权回调的 state 不匹配"));
     } else if (!code) {
       settle(rejectCode, new CroliOAuthError("Croli 授权回调缺少 code"));
     } else {

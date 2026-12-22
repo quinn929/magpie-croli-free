@@ -249,6 +249,50 @@ test("canceling the consent page is reported as canceled", async () => {
   );
 });
 
+test("callback escapes HTML special characters in error messages", async () => {
+  const flow = await startCroliOAuth({
+    fetchImpl: async () => {
+      throw new Error("must not exchange a failed sign-in");
+    },
+    timeoutMs: 5000,
+  });
+
+  const payload = `<img src=x onerror=alert(1)>"'&`;
+  const page = await finishFlow(
+    flow,
+    `error=${encodeURIComponent(payload)}&state=${encodeURIComponent(flow.state)}`,
+  );
+  assert.doesNotMatch(page, /<img\b/i);
+  assert.match(
+    page,
+    /Croli 返回了错误：&lt;img src=x onerror=alert\(1\)&gt;&quot;&#39;&amp;。可以关闭此页回到 Magpie 重试。/,
+  );
+  await assert.rejects(
+    flow.complete(),
+    (error) =>
+      error instanceof CroliOAuthError && error.code === payload,
+  );
+});
+
+test("callback rejects mismatched state before rendering error text", async () => {
+  const flow = await startCroliOAuth({
+    fetchImpl: async () => {
+      throw new Error("must not exchange a mismatched callback");
+    },
+    timeoutMs: 5000,
+  });
+
+  const payload = `<img src=x onerror=alert(1)>`;
+  const page = await finishFlow(
+    flow,
+    `error=${encodeURIComponent(payload)}&state=wrong-state`,
+  );
+  assert.match(page, /state 不匹配/);
+  assert.doesNotMatch(page, /<img\b/i);
+  assert.doesNotMatch(page, /onerror=/i);
+  await assert.rejects(flow.complete(), /state/);
+});
+
 test("aborting a waiting sign-in closes the local callback", async () => {
   const flow = await startCroliOAuth({
     fetchImpl: async () => {
